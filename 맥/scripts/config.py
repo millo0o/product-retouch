@@ -8,7 +8,8 @@ try:
     with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: _cfg = json.load(f)
 except FileNotFoundError: pass
 
-def _p(v): return os.path.abspath(os.path.expanduser(v)) if v else v
+# 실제 경로로 (바로가기·링크 폴더는 Codex가 결과 파일을 못 씀: "Not a directory", 2026-11-30 mill업무를 SSD로 옮긴 뒤)
+def _p(v): return os.path.realpath(os.path.expanduser(v)) if v else v
 IS_MAC = platform.system() == "Darwin"
 IS_WIN = platform.system() == "Windows"
 

@@ -24,7 +24,7 @@ if not MAC:
     import pyvision
     from PIL import Image, ImageOps
 
-SRC = os.path.abspath(sys.argv[1]); OUT = os.path.abspath(sys.argv[2])
+SRC = os.path.realpath(sys.argv[1]); OUT = os.path.realpath(sys.argv[2])   # 링크 폴더면 실제 경로로 (Codex가 링크를 못 따라감)
 FIXONLY = "--fix-only" in sys.argv   # 이미 만든 보정본에서 글씨 검사·낱말 고치기만 다시 (GPT 적게 씀)
 FAST = "--fast" in sys.argv          # 빠른 보정: AI 보정 1번 + 글씨 검사(표시만), 라벨 다시 그리기·낱말 고치기 안 함
 DEEP = "--deep" in sys.argv          # 꼼꼼 보정 이어하기: 빠른 보정의 AI 보정본(작업/1-AI보정.png)에서 라벨·낱말 고치기

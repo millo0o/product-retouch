@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 SKILL = config.ROOT
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-WORK = os.path.abspath(os.path.expanduser(ARGS[0])) if ARGS else config.WORK_DIR
+WORK = os.path.realpath(os.path.expanduser(ARGS[0])) if ARGS else config.WORK_DIR
 PORT = int(ARGS[1]) if len(ARGS) > 1 else config.PORT
 ORIG, OUT, TRASH = (os.path.join(WORK, d) for d in ("원본", "결과물", "_휴지통"))
 for d in (ORIG, OUT, TRASH): os.makedirs(d, exist_ok=True)
