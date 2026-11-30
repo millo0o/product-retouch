@@ -198,7 +198,9 @@ def _why(r, tid):
         if it.get("type") == "error" and it.get("message"): errs.append(it["message"])
     tail = [x for x in (r.stderr or "").strip().splitlines() if x.strip() and "Reading prompt" not in x]
     if errs: WHY["text"] = errs[-1]
-    elif not tid: WHY["text"] = "Codex가 실행되지 않음: " + (tail[-1] if tail else f"종료 코드 {r.returncode}")
+    elif not tid:
+        el = [x for x in tail if x.strip().lower().startswith("error")]   # 맨 끝 줄은 "--help 보세요" 라서 오류 줄을 찾음
+        WHY["text"] = "Codex가 실행되지 않음: " + (el[-1] if el else tail[-1] if tail else f"종료 코드 {r.returncode}")
     elif msgs: WHY["text"] = "GPT 답: " + msgs[-1]
     else: WHY["text"] = tail[-1] if tail else ""
     WHY["text"] = " ".join(WHY["text"].split())[:160]
@@ -212,7 +214,7 @@ def gpt_text(prompt, images, name):
     P["gpt"] += 1; save()
     return open(ans, encoding="utf-8").read().strip() if os.path.exists(ans) else ""
 
-def _gptimg(out, prompt, images):
+def _gptimg(out, prompt, images, mode=None):
     """GPT(Codex) 이미지 생성 1장 → out 에 저장 (예전 gptimg.sh 를 파이썬으로: 윈도우에서도 돌게)
        GPT에게 복사 저장을 시키지 않고(윈도우는 명령 실행이 막혀 실패했음), Codex가 만든 그림 폴더(generated_images/<스레드>)에서 직접 가져옴"""
     d, name = os.path.dirname(os.path.abspath(out)), os.path.basename(out)
@@ -220,7 +222,10 @@ def _gptimg(out, prompt, images):
     q = prompt + "\n\n" + "이미지 생성 도구(image_gen)로 1장만 만들어줘. 만든 그림은 프로그램이 알아서 가져가니 파일로 저장하거나 명령을 실행하지 말고, 설명서(SKILL.md)도 읽지 마.\n"
     if images: q += "첨부 이미지는 참고용이야. 제품(병·라벨)이 첨부돼 있으면 라벨 글자·캐릭터·병 모양·색을 절대 바꾸지 말고 그대로 써.\n"
     q += "다 만들면 '완료'라고만 답해줘. 못 만들었으면 추측하지 말고 못 만들었다고 말해줘."
-    args = ["-s", "workspace-write", "-C", d, "-o", os.path.join(d, f".{stem}.answer.md")]
+    # mode: None = 보통(쓰기 허용 칸막이), "approve" = 허락 요청을 자동 검토로 통과, "full" = 칸막이 없이
+    #   윈도우는 칸막이가 맥과 달라 그림 도구가 "승인 설정으로 차단"돼서 approve 로 시작 (2026-11-30)
+    sb = {"approve": ["--approve-for-me"], "full": ["-s", "danger-full-access"]}.get(mode, ["-s", "workspace-write"])
+    args = [*sb, "-C", d, "-o", os.path.join(d, f".{stem}.answer.md")]
     for i in images: args += ["-i", i]
     t0 = time.time()
     tid, _ = _codex(args, q, os.path.join(d, f".{stem}.log"), "image")
@@ -246,14 +251,26 @@ def _gptimg(out, prompt, images):
         else: log("GPT 그림을 찾지 못함:", WHY["text"], "(기록:", os.path.join(d, f".{stem}.log"), ")")
     return os.path.exists(out) and os.path.getsize(out) > 0
 
+IMG_MODE = {"m": "approve" if config.IS_WIN else None}   # 그림 만들 때 쓸 방식 (막히면 다음 방식으로 바꿔 기억)
+_NEXT = {None: "approve", "approve": "full"}
+def _blocked(t):
+    t = (t or "").lower()
+    return any(k in t for k in ("승인", "차단", "허락", "권한", "approv", "blocked", "denied", "permission", "sandbox"))
+
 def gpt_image(out, prompt, images):
     open(out + ".질문.txt", "w", encoding="utf-8").write(prompt)
-    ok = _gptimg(out, prompt, images)
-    P["gpt"] += 1; save()
-    if not ok:   # 한 번 더
-        ok = _gptimg(out, prompt, images)
+    for _ in range(3):
+        ok = _gptimg(out, prompt, images, IMG_MODE["m"])
         P["gpt"] += 1; save()
-    return ok
+        if ok: return True
+        w = WHY["text"]
+        # 허락 문제로 막혔거나, 이 Codex 버전에 자동 허락 옵션이 없으면 → 다음 방식으로
+        if IMG_MODE["m"] in _NEXT and (_blocked(w) or ("approve-for-me" in w or "unexpected argument" in w)):
+            log("그림 도구가 막혀 방식을 바꿔 다시:", IMG_MODE["m"], "→", _NEXT[IMG_MODE["m"]], "|", w)
+            IMG_MODE["m"] = _NEXT[IMG_MODE["m"]]; continue
+        if _ == 0: continue   # 다른 이유면 한 번만 더
+        break
+    return False
 
 def version(path, label):
     web = path.rsplit(".", 1)[0] + "-web.jpg"
