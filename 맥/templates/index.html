@@ -25,13 +25,27 @@ button,input{font:inherit;color:inherit}
 .hdr{height:64px;display:flex;align-items:center;justify-content:space-between}
 .hdr h1{margin:0;font-size:28px;font-weight:600;letter-spacing:-0.02em}
 .hdr .note{font-size:14px;color:var(--sub)}
+.hdr .hr{text-align:right;line-height:1.45}
 .news{background:var(--wash);border:1px solid #D6E0F0;border-radius:14px;padding:14px 18px;margin-top:8px;display:flex;gap:16px;align-items:flex-start}
+.news[hidden]{display:none}
 .news .nb{flex:1;min-width:0}
 .news b{font-size:15px}
 .news ul{margin:6px 0 0;padding-left:18px;font-size:14px;color:var(--ink)}
 .news li{margin:2px 0}
 .news .nv{font-size:13px;color:var(--sub);margin-top:6px}
 .news button{min-height:36px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:#fff;cursor:pointer;font-size:14px;white-space:nowrap}
+/* 보정 중 알림 띠 (화면 위 가운데, 보정할 때만) + 오늘 사용량 */
+.busy{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:50;display:flex;align-items:center;gap:10px;max-width:calc(100vw - 32px);
+  background:#fff;border:1px solid var(--line);border-radius:999px;padding:9px 18px 9px 14px;box-shadow:0 6px 24px rgba(0,0,0,.08);font-size:14px;white-space:nowrap;overflow:hidden}
+.busy[hidden]{display:none}
+.busy .dot{width:10px;height:10px;border-radius:50%;border:2px solid var(--accent);flex:none;animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 4px rgba(79,120,181,.18)}}
+@media (prefers-reduced-motion:reduce){.busy .dot{animation:none}}
+.busy b{font-weight:600}
+.busy .it{color:var(--sub);overflow:hidden;text-overflow:ellipsis}
+.busy .it span+span::before{content:"·";margin:0 7px;color:#B5B5B5}
+.usage{font-size:13px;color:var(--sub);text-align:right}
+.usage b{color:var(--ink);font-weight:600}
 
 .card{background:var(--card);border-radius:20px;box-shadow:var(--shadow);padding:24px}
 
@@ -170,8 +184,9 @@ button,input{font:inherit;color:inherit}
 <div class="wrap">
   <header class="hdr">
     <h1>제품 사진 보정·누끼</h1>
-    <span class="note" id="live">연결 중…</span>
+    <span class="hr"><span class="note" id="live">연결 중…</span><br><span class="usage num" id="usage"></span></span>
   </header>
+  <div class="busy" id="busy" role="status" aria-live="polite" hidden><span class="dot"></span><b>보정 중</b><span class="it num" id="busyit"></span></div>
   <div class="news" id="news" hidden></div>
 
   <label class="drop empty" id="drop">
@@ -387,6 +402,27 @@ async function refresh() {
   } catch (e) { $('#live').textContent = '서버 연결 끊김'; }
 }
 refresh(); setInterval(refresh, 1000);
+// 오늘 사용량 + 보정 중 알림 띠
+const man = n => n >= 10000 ? (Math.round(n / 1000) / 10).toLocaleString() + '만' : n.toLocaleString();
+const resetTxt = t => { if (!t) return ''; const d = new Date(t * 1000); return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}시에 다시 참`; };
+async function usage() {
+  try {
+    const u = await (await fetch('/api/usage', {cache: 'no-store'})).json();
+    const lim = (u.limits || []).map(w => `${w.name} 한도 ${Math.round(w.used)}% 씀`);
+    const today = [`오늘 <b>${u.photos}장</b> 보정`, `토큰 <b>${man(u.tokens)}</b>`, ...lim.map(x => `<b>${x}</b>`)];
+    if (u.credits) today.push(`크레딧 ${esc(String(u.credits))}`);
+    const w0 = (u.limits || [])[0];
+    $('#usage').innerHTML = today.join(' · ');
+    $('#usage').title = w0 && w0.resets ? `GPT 요금제 사용 한도: ${resetTxt(w0.resets)}` : 'GPT 사용 한도는 첫 보정 뒤에 보여요';
+    const busy = $('#busy');
+    if (u.running) {
+      const parts = [`${u.running}장 보정 중` + (u.waiting ? ` · 대기 ${u.waiting}` : ''), `오늘 ${u.photos}장`, `토큰 ${man(u.tokens)}`, ...lim];
+      $('#busyit').innerHTML = parts.map(x => `<span>${x}</span>`).join('');
+      busy.hidden = false;
+    } else busy.hidden = true;
+  } catch (e) {}
+}
+usage(); setInterval(usage, 3000);
 fetch('/api/news').then(r => r.json()).then(n => {
   if (!n || !n.to) return;
   const box = $('#news'), items = (n.notes || []).flatMap(x => x.items);

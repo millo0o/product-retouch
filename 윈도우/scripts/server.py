@@ -105,6 +105,14 @@ class H(http.server.BaseHTTPRequestHandler):
         if path == "/api/news":   # 자동 업데이트 뒤 바뀐 점 (updater.py 가 새소식.json 을 남김)
             try: return self.send(200, json.load(open(os.path.join(SKILL, "새소식.json"), encoding="utf-8")))
             except Exception: return self.send(200, {})
+        if path == "/api/usage":   # 오늘 보정 장수 · 쓴 토큰 · 요금제 사용 한도 (화면 위 알림 띠)
+            import usage
+            today = datetime.date.today().isoformat()
+            with lock:
+                done = sum(1 for j in jobs if j["status"] == "완료" and str(j.get("done", "")).startswith(today))
+                running = sum(1 for j in jobs if j["status"] == "보정 중"); waiting = sum(1 for j in jobs if j["status"] == "대기")
+            u = usage.summary(done); u.update({"running": running, "waiting": waiting})
+            return self.send(200, u)
         if path == "/api/jobs":
             with lock:
                 out = []

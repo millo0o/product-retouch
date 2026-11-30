@@ -13,7 +13,7 @@
 import json, os, re, subprocess, sys, time, difflib, shutil, concurrent.futures as cf
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import config
+import config, usage
 SKILL = config.ROOT
 BIN = os.path.join(SKILL, "bin")
 PROMPTS = os.path.join(SKILL, "prompts")
@@ -165,28 +165,53 @@ def text_box(lines, W, H, margin=0.04):
     return (int(x0), int(y0), int(x1 - x0), int(y1 - y0))
 
 # ---------- GPT ----------
+def _codex(args, q, logpath, kind):
+    """codex exec 를 --json 으로 돌려 기록을 남기고 (스레드 번호, 쓴 토큰) 을 돌려줌. 쓴 양은 사용기록에 쌓음"""
+    cmd = [CODEX, "exec", "--json", "--skip-git-repo-check", *args, "-"]
+    tid, use = None, {}
+    with open(logpath, "w", encoding="utf-8") as lf:
+        r = subprocess.run(cmd, input=q, text=True, encoding="utf-8", errors="replace", capture_output=True, env=ENV, timeout=900)
+        lf.write(r.stdout or ""); lf.write("\n--- stderr ---\n" + (r.stderr or ""))
+    for line in (r.stdout or "").splitlines():
+        try: e = json.loads(line)
+        except Exception: continue
+        if e.get("type") == "thread.started": tid = e.get("thread_id")
+        if e.get("type") == "turn.completed": use = e.get("usage") or {}
+    try: usage.record(kind, use, tid, os.path.basename(OUT))
+    except Exception as e: log("사용량 기록 실패", e)
+    tok = int(use.get("input_tokens", 0)) + int(use.get("output_tokens", 0))
+    P["tokens"] = P.get("tokens", 0) + tok
+    return tid, use
+
 def gpt_text(prompt, images, name):
-    pf = os.path.join(WORK, name + ".질문.txt"); open(pf, "w").write(prompt)
+    pf = os.path.join(WORK, name + ".질문.txt"); open(pf, "w", encoding="utf-8").write(prompt)
     ans = os.path.join(WORK, name + ".답.txt")
-    cmd = [CODEX, "exec", "--skip-git-repo-check", "-s", "read-only", "-C", WORK, "-o", ans]
-    for i in images: cmd += ["-i", i]
-    cmd += ["-"]
-    subprocess.run(cmd, input=prompt, text=True, encoding="utf-8", capture_output=True, env=ENV, timeout=600)
+    args = ["-s", "read-only", "-C", WORK, "-o", ans]
+    for i in images: args += ["-i", i]
+    _codex(args, prompt, os.path.join(WORK, f".{name}.log"), "text")
     P["gpt"] += 1; save()
-    return open(ans).read().strip() if os.path.exists(ans) else ""
+    return open(ans, encoding="utf-8").read().strip() if os.path.exists(ans) else ""
 
 def _gptimg(out, prompt, images):
-    """GPT(Codex) 이미지 생성 1장 → out 에 저장 (예전 gptimg.sh 를 파이썬으로: 윈도우에서도 돌게)"""
+    """GPT(Codex) 이미지 생성 1장 → out 에 저장 (예전 gptimg.sh 를 파이썬으로: 윈도우에서도 돌게)
+       GPT에게 복사 저장을 시키지 않고(윈도우는 명령 실행이 막혀 실패했음), Codex가 만든 그림 폴더(generated_images/<스레드>)에서 직접 가져옴"""
     d, name = os.path.dirname(os.path.abspath(out)), os.path.basename(out)
     stem = os.path.splitext(name)[0]
-    q = prompt + "\n\n" + f"이미지 생성 도구(image_gen)로 1장만 만들어서 현재 폴더에 '{name}' 이름으로 저장해줘. 다른 파일은 만들지 마.\n"
+    q = prompt + "\n\n" + "이미지 생성 도구(image_gen)로 1장만 만들어줘. 만든 그림은 프로그램이 알아서 가져가니 파일로 저장하거나 명령을 실행하지 말고, 설명서(SKILL.md)도 읽지 마.\n"
     if images: q += "첨부 이미지는 참고용이야. 제품(병·라벨)이 첨부돼 있으면 라벨 글자·캐릭터·병 모양·색을 절대 바꾸지 말고 그대로 써.\n"
-    q += "저장한 파일 경로만 짧게 답해줘. 못 만들었으면 추측하지 말고 못 만들었다고 말해줘."
-    cmd = [CODEX, "exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", d, "-o", os.path.join(d, f".{stem}.answer.md")]
-    for i in images: cmd += ["-i", i]
-    cmd += ["-"]
-    with open(os.path.join(d, f".{stem}.log"), "w", encoding="utf-8") as lf:
-        subprocess.run(cmd, input=q, text=True, encoding="utf-8", stdout=lf, stderr=subprocess.STDOUT, env=ENV, timeout=900)
+    q += "다 만들면 '완료'라고만 답해줘. 못 만들었으면 추측하지 말고 못 만들었다고 말해줘."
+    args = ["-s", "workspace-write", "-C", d, "-o", os.path.join(d, f".{stem}.answer.md")]
+    for i in images: args += ["-i", i]
+    tid, _ = _codex(args, q, os.path.join(d, f".{stem}.log"), "image")
+    if not (os.path.exists(out) and os.path.getsize(out) > 0) and tid:
+        gd = os.path.join(config.CODEX_HOME, "generated_images", tid)
+        pics = sorted((os.path.join(gd, f) for f in os.listdir(gd) if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))),
+                      key=os.path.getmtime) if os.path.isdir(gd) else []
+        if pics:
+            log("GPT 그림 가져옴:", os.path.basename(pics[-1]))
+            if pics[-1].lower().endswith(".png"): shutil.copy(pics[-1], out)
+            else: _save(_open(pics[-1]), out) if not MAC else run(["sips", "-s", "format", "png", pics[-1], "--out", out])
+        else: log("GPT 그림을 찾지 못함 (기록:", os.path.join(d, f".{stem}.log"), ")")
     return os.path.exists(out) and os.path.getsize(out) > 0
 
 def gpt_image(out, prompt, images):
