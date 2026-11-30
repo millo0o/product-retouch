@@ -408,12 +408,15 @@ const resetTxt = t => { if (!t) return ''; const d = new Date(t * 1000); return 
 async function usage() {
   try {
     const u = await (await fetch('/api/usage', {cache: 'no-store'})).json();
-    const lim = (u.limits || []).map(w => `${w.name} 한도 ${Math.round(w.used)}% 씀`);
-    const today = [`오늘 <b>${u.photos}장</b> 보정`, `토큰 <b>${man(u.tokens)}</b>`, ...lim.map(x => `<b>${x}</b>`)];
-    if (u.credits) today.push(`크레딧 ${esc(String(u.credits))}`);
+    // 이 프로그램이 쓴 한도(대략) + 계정 전체 남은 한도 (계정 한도는 다른 GPT 작업까지 합친 숫자)
     const w0 = (u.limits || [])[0];
+    const mine = u.minePct != null && w0 ? `보정으로 ${w0.name} 약 ${u.minePct < 1 && u.minePct > 0 ? '1% 미만' : Math.round(u.minePct) + '%'} 씀` : '';
+    const left = w0 ? `계정 전체 남은 한도 ${Math.max(0, 100 - Math.round(w0.used))}%` : '';
+    const lim = mine ? [mine] : [];
+    const today = [`오늘 <b>${u.photos}장</b> 보정`, `토큰 <b>${man(u.tokens)}</b>`, ...lim.map(x => `<b>${x}</b>`), ...(left ? [left] : [])];
+    if (u.credits) today.push(`크레딧 ${esc(String(u.credits))}`);
     $('#usage').innerHTML = today.join(' · ');
-    $('#usage').title = w0 && w0.resets ? `GPT 요금제 사용 한도: ${resetTxt(w0.resets)}` : 'GPT 사용 한도는 첫 보정 뒤에 보여요';
+    $('#usage').title = w0 ? `토큰·장수·'보정으로 씀'은 이 프로그램만 센 것 (한도는 1% 단위라 대략). 계정 전체 한도는 같은 ChatGPT 계정의 다른 작업까지 합친 숫자${w0.resets ? ' · ' + resetTxt(w0.resets) : ''}` : 'GPT 사용 한도는 첫 보정 뒤에 보여요';
     const busy = $('#busy');
     if (u.running) {
       const parts = [`${u.running}장 보정 중` + (u.waiting ? ` · 대기 ${u.waiting}` : ''), `오늘 ${u.photos}장`, `토큰 ${man(u.tokens)}`, ...lim];
