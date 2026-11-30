@@ -168,7 +168,7 @@ def text_box(lines, W, H, margin=0.04):
 # 외부 연결(Canva 등 앱)·플러그인 끄기: 윈도우에서 GPT가 내장 그림 도구 대신 Canva로 그려 그림이 컴퓨터에 안 남았음 (2026-11-30)
 #   그림 기능(image_generation)은 켬: 윈도우 Codex에서 "이미지 생성 도구가 제공되지 않음"이 나왔음
 NOAPPS = {"f": ["--disable", "apps", "--disable", "plugins", "--enable", "image_generation"]}
-PLAN = {"p": None}   # 이 계정 ChatGPT 요금제 (GPT 부를 때 Codex 기록에서 알아냄)
+PLAN = {"p": config.account().get("plan")}   # 이 계정 ChatGPT 요금제 (로그인 정보에서, GPT 부를 때마다 Codex 기록으로 새로 고침)
 FREE_MSG = "무료 ChatGPT 요금제라 AI 보정을 할 수 없어요. 그림 만들기는 Plus 이상 요금제에서만 돼요"
 def _codex(args, q, logpath, kind):
     """codex exec 를 --json 으로 돌려 기록을 남기고 (스레드 번호, 쓴 토큰) 을 돌려줌. 쓴 양은 사용기록에 쌓음"""

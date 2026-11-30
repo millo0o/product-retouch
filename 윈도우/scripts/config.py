@@ -38,3 +38,19 @@ WORKERS = int(_cfg.get("workers") or 2)
 
 def codex_env():
     return dict(os.environ, CODEX_HOME=CODEX_HOME)
+
+PLAN_KO = {"free": "무료", "go": "Go", "plus": "Plus", "pro": "Pro", "prolite": "Pro Lite", "team": "Team", "business": "Business", "enterprise": "Enterprise", "edu": "Edu"}
+
+def account():
+    """지금 Codex에 로그인된 ChatGPT 계정 (auth.json 의 id_token 안 이메일·요금제). 이 컴퓨터 안에서만 씀"""
+    import base64
+    try:
+        with open(os.path.join(CODEX_HOME, "auth.json"), encoding="utf-8") as f: a = json.load(f)
+        tok = (a.get("tokens") or {}).get("id_token") or ""
+        p = tok.split(".")[1]; p += "=" * (-len(p) % 4)
+        c = json.loads(base64.urlsafe_b64decode(p))
+        au = c.get("https://api.openai.com/auth") or {}
+        plan = au.get("chatgpt_plan_type")
+        return {"loggedIn": True, "email": c.get("email"), "plan": plan, "planKo": PLAN_KO.get(plan, plan)}
+    except FileNotFoundError: return {"loggedIn": False}
+    except Exception: return {"loggedIn": True}

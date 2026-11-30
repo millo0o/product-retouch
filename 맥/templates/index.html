@@ -36,6 +36,17 @@ button,input{font:inherit;color:inherit}
 .news ul{margin:0;padding-left:18px;font-size:15px;color:var(--ink)}
 .news li{margin:4px 0}
 .news button{display:block;width:100%;margin-top:24px;min-height:48px;border-radius:10px;border:0;background:var(--accent);color:#fff;font-size:16px;font-weight:600;cursor:pointer}
+.news button.ghost{margin-top:10px;background:#fff;color:var(--ink);border:1px solid var(--line);font-weight:500}
+.news p{font-size:15px;margin:14px 0 0}
+.news .now{margin-top:16px;padding:12px 14px;border-radius:10px;background:var(--wash);font-size:15px;overflow-wrap:anywhere}
+.news .note2{font-size:13px;color:var(--sub);margin-top:10px}
+.news .bad{color:#B4453A;font-weight:600}
+.news a{color:var(--accent)}
+/* GPT 계정 (맨 위 오른쪽) */
+.acct{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sub);flex-wrap:wrap;justify-content:flex-end}
+.acct b{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+.acct .bad{color:#B4453A}
+.acct .tbtn{min-height:28px;font-size:13px}
 /* 보정 중 알림 띠 (화면 위 가운데, 보정할 때만) + 오늘 사용량 */
 .busy{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:50;display:flex;align-items:center;gap:10px;max-width:calc(100vw - 32px);
   background:#fff;border:1px solid var(--line);border-radius:999px;padding:9px 18px 9px 14px;box-shadow:0 6px 24px rgba(0,0,0,.08);font-size:14px;white-space:nowrap;overflow:hidden}
@@ -202,10 +213,11 @@ button,input{font:inherit;color:inherit}
 <div class="wrap">
   <header class="hdr">
     <h1>제품 사진 보정·누끼</h1>
-    <span class="hr"><span class="usage num" id="usage"></span><span class="note warn" id="live"></span></span>
+    <span class="hr"><span class="acct" id="acct"></span><span class="usage num" id="usage"></span><span class="note warn" id="live"></span></span>
   </header>
   <div class="busy" id="busy" role="status" aria-live="polite" hidden><span class="dot"></span><b>보정 중</b><span class="it num" id="busyit"></span></div>
   <div class="news" id="news" role="dialog" aria-modal="true" aria-labelledby="newst" hidden></div>
+  <div class="news" id="acctdlg" role="dialog" aria-modal="true" aria-labelledby="acctt" hidden></div>
 
   <label class="drop empty" id="drop">
     <span class="t">사진을 끌어다 놓으세요</span>
@@ -457,6 +469,53 @@ async function usage() {
   } catch (e) {}
 }
 usage(); setInterval(usage, 3000);
+// GPT 계정: 지금 계정 보기 + 바꾸기 (codex login → 브라우저에서 새 계정 로그인)
+let ACCT = {}, DLG = '';
+const who = a => a.loggedIn ? `<b>${esc(a.email || '알 수 없음')}</b>${a.planKo ? ' · ' + esc(a.planKo) : ''}` : '<b class="bad">로그인 안 됨</b>';
+function dlg(key, html) {
+  const box = $('#acctdlg');
+  if (!key) { box.hidden = true; DLG = ''; return; }
+  if (DLG === key) return;   // 같은 내용이면 다시 그리지 않음 (깜빡임 방지)
+  DLG = key; box.innerHTML = `<div class="card">${html}</div>`; box.hidden = false;
+  box.querySelectorAll('[data-act]').forEach(b => b.onclick = () => acctAct(b.dataset.act));
+  const f = box.querySelector('button'); if (f) f.focus();
+}
+async function acctAct(act) {
+  if (act === 'close') return dlg('');
+  if (act === 'start') {
+    const r = await fetch('/api/account/switch', {method: 'POST'});
+    if (!r.ok) { const e = await r.json().catch(() => ({})); return dlg('err' + Date.now(), `<h2 id="acctt">계정을 바꿀 수 없어요</h2><p>${esc(e.error || '잠시 뒤 다시 해 주세요.')}</p><button type="button" data-act="close">확인</button>`); }
+  }
+  if (act === 'cancel') await fetch('/api/account/cancel', {method: 'POST'});
+  if (act === 'ack') { await fetch('/api/account/ack', {method: 'POST'}); dlg(''); }
+  acct();
+}
+function acctAsk() {
+  dlg('ask', `<h2 id="acctt">GPT 계정 바꾸기</h2>
+    <div class="now">지금 계정: ${who(ACCT)}</div>
+    <p>누르면 브라우저에 ChatGPT 로그인 창이 열려요. 바꿀 계정으로 로그인하면 바로 바뀌어요.</p>
+    <p class="note2">이 컴퓨터의 Codex 계정이 바뀌는 거라, 같은 계정을 쓰는 다른 GPT 작업도 새 계정으로 바뀌어요. AI 보정은 ChatGPT Plus 이상 요금제에서만 돼요.</p>
+    <button type="button" data-act="start">로그인 창 열기</button><button type="button" class="ghost" data-act="close">취소</button>`);
+}
+async function acct() {
+  try { ACCT = await (await fetch('/api/account', {cache: 'no-store'})).json(); } catch { return; }
+  const a = ACCT;
+  $('#acct').innerHTML = `<span>GPT 계정</span> ${who(a)} <button type="button" class="tbtn" id="acctbtn">계정 바꾸기</button>`;
+  $('#acctbtn').onclick = acctAsk;
+  if (a.login === 'waiting') dlg('wait' + (a.url ? 1 : 0), `<h2 id="acctt">브라우저에서 로그인해 주세요</h2>
+    <p>열린 ChatGPT 창에서 바꿀 계정으로 로그인하면 여기가 저절로 바뀌어요.</p>
+    ${a.url ? `<p class="note2">창이 안 열렸으면 <a href="${esc(a.url)}" target="_blank" rel="noopener">여기를 눌러 로그인 창 열기</a></p>` : ''}
+    <button type="button" class="ghost" data-act="cancel">그만두기 (지금 계정 그대로)</button>`);
+  else if (a.login === 'done') dlg('done', `<h2 id="acctt">계정이 바뀌었어요</h2><div class="now">${who(a)}</div>
+    ${a.plan === 'free' ? '<p class="bad">무료 요금제라 AI 보정은 안 돼요. Plus 이상이 필요해요.</p>' : ''}
+    ${a.changed ? '' : '<p class="note2">전과 같은 계정으로 로그인했어요.</p>'}
+    <button type="button" data-act="ack">확인</button>`);
+  else if (a.login === 'failed') dlg('fail', `<h2 id="acctt">계정을 바꾸지 못했어요</h2><p>${esc(a.msg)}</p><p class="note2">지금 계정: ${who(a)}</p><button type="button" data-act="ack">확인</button>`);
+  else if (DLG.startsWith('wait')) dlg('');
+}
+acct(); setInterval(acct, 2000);
+addEventListener('keydown', e => { if (e.key === 'Escape' && DLG === 'ask') dlg(''); });
+
 fetch('/api/news').then(r => r.json()).then(n => {
   if (!n || !n.to) return;
   const box = $('#news'), vers = (n.notes || []).filter(x => (x.items || []).length);

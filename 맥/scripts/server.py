@@ -8,6 +8,8 @@
   POST /api/remove?id=    목록에서 빼기 (파일은 휴지통 폴더로 이동, 지우지 않음)
   GET  /files/<id>/<파일>  결과 이미지 (?dl=1 이면 "원본이름_누끼.png" 이름으로 다운로드)
   GET  /api/zip?ids=a,b&kinds=retouched,cutout,white   여러 장 한꺼번에 zip 다운로드
+  GET  /api/account        지금 GPT(ChatGPT) 계정 이메일·요금제 + 계정 바꾸기 진행 상태
+  POST /api/account/switch 계정 바꾸기 시작 (codex login → 브라우저에서 새 계정으로 로그인) / cancel 그만두기
 사용법: server.py [작업 폴더] [포트]   (안 주면 config.json → 기본 ~/Desktop/제품보정, 8767)
   --open : 켜고 나서 기본 브라우저로 대시보드 열기 (윈도우·맥 바로가기용)
 """
@@ -45,6 +47,37 @@ def load():
     except Exception: jobs = []
     for j in jobs:   # 서버가 꺼질 때 하던 일은 다시 대기열로
         if j["status"] in ("대기", "보정 중"): j["status"] = "대기"; q.put(j["id"])
+
+# ---------- GPT 계정 바꾸기 ----------
+LOGIN = {"state": "", "url": "", "proc": None, "msg": "", "before": None}
+def _login_watch(p):
+    import re
+    for line in p.stdout:
+        m = re.search(r"https://auth\.openai\.com/\S+", line)
+        if m: LOGIN["url"] = m.group(0)
+    p.wait()
+    if LOGIN["proc"] is not p: return   # 그만두기 눌렀음
+    a = config.account()
+    if p.returncode == 0 and a.get("loggedIn"):
+        LOGIN.update(state="done", msg="")
+    else:
+        LOGIN.update(state="failed", msg="로그인이 끝나지 않았어요. 다시 해 주세요.")
+    LOGIN["proc"] = None
+
+def login_start():
+    if LOGIN["proc"]: return
+    LOGIN.update(state="waiting", url="", msg="", before=config.account().get("email"))
+    # 지금 계정은 로그인이 끝나야 새 계정으로 바뀜 (중간에 그만둬도 옛 계정 그대로)
+    p = subprocess.Popen([config.CODEX, "login"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         text=True, encoding="utf-8", errors="replace", env=config.codex_env())
+    LOGIN["proc"] = p
+    threading.Thread(target=_login_watch, args=(p,), daemon=True).start()
+
+def login_cancel():
+    p = LOGIN["proc"]; LOGIN.update(proc=None, state="", url="", msg="")
+    if p:
+        try: p.kill()
+        except Exception: pass
 
 def find(jid):
     return next((j for j in jobs if j["id"] == jid), None)
@@ -113,6 +146,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 running = sum(1 for j in jobs if j["status"] == "보정 중"); waiting = sum(1 for j in jobs if j["status"] == "대기")
             u = usage.summary(done); u.update({"running": running, "waiting": waiting})
             return self.send(200, u)
+        if path == "/api/account":
+            a = config.account()
+            a.update(login=LOGIN["state"], url=LOGIN["url"], msg=LOGIN["msg"], changed=bool(LOGIN["before"] and a.get("email") != LOGIN["before"]))
+            return self.send(200, a)
         if path == "/api/jobs":
             with lock:
                 out = []
@@ -182,6 +219,16 @@ class H(http.server.BaseHTTPRequestHandler):
                 if m == "fast": j["quality"] = "fast"
                 j["status"] = "대기"; j.pop("report", None); j.pop("message", None); save()
             q.put(j["id"]); return self.send(200, j)
+        if path == "/api/account/switch":
+            with lock: busy = any(j["status"] in ("보정 중", "대기") for j in jobs)
+            if busy: return self.send(409, {"error": "보정 중이거나 기다리는 사진이 있어요. 다 끝난 뒤에 바꿔 주세요."})
+            try: login_start()
+            except Exception as e: return self.send(500, {"error": f"로그인 창을 열지 못했어요: {e}"})
+            return self.send(200, {"ok": True})
+        if path == "/api/account/cancel":
+            login_cancel(); return self.send(200, {"ok": True})
+        if path == "/api/account/ack":
+            LOGIN.update(state="", url="", msg="", before=None); return self.send(200, {"ok": True})
         if path == "/api/news/seen":
             try: os.remove(os.path.join(SKILL, "새소식.json"))
             except OSError: pass
