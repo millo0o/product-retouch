@@ -114,6 +114,28 @@ def main():
     if changed_launcher:
         print("  * 설치하기·시작하기 파일도 새로 바뀌었어요. 필요하면 깃허브에서 새로 받아 주세요:", ", ".join(changed_launcher))
 
+def codex_update():
+    """윈도우: npm 으로 깐 Codex 가 옛 버전이면 최신으로 (옛 버전엔 내장 그림 도구가 없어 AI 보정이 실패했음, 2026-11-30)"""
+    if PLAT != "윈도우": return
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import config
+        if running(config.PORT): return
+    except Exception: pass
+    npm = shutil.which("npm.cmd") or shutil.which("npm")
+    cx = shutil.which("codex.cmd") or shutil.which("codex")
+    if not npm: return
+    try:
+        latest = subprocess.run([npm, "view", "@openai/codex", "version"], capture_output=True, text=True, timeout=30).stdout.strip()
+        mine = subprocess.run([cx, "--version"], capture_output=True, text=True, timeout=30).stdout.strip().split()[-1] if cx else ""
+    except Exception: return
+    if not latest or latest == mine: return
+    print(f"  GPT 연결 프로그램(Codex) 새로 바꾸는 중: {mine or '없음'} → {latest} (1~2분)", flush=True)
+    r = subprocess.run([npm, "install", "-g", "@openai/codex@latest"], timeout=600)
+    print("  Codex 바꾸기 끝" if r.returncode == 0 else "  (Codex 바꾸기 실패, 지금 것으로 켭니다)")
+
 if __name__ == "__main__":
     try: main()
     except Exception as e: print("  (업데이트 중 문제가 있어 건너뜀)", e)
+    try: codex_update()
+    except Exception as e: print("  (Codex 확인 중 문제가 있어 건너뜀)", e)

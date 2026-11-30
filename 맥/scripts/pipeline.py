@@ -166,18 +166,25 @@ def text_box(lines, W, H, margin=0.04):
 
 # ---------- GPT ----------
 # 외부 연결(Canva 등 앱)·플러그인 끄기: 윈도우에서 GPT가 내장 그림 도구 대신 Canva로 그려 그림이 컴퓨터에 안 남았음 (2026-11-30)
-NOAPPS = {"f": ["--disable", "apps", "--disable", "plugins"]}
+#   그림 기능(image_generation)은 켬: 윈도우 Codex에서 "이미지 생성 도구가 제공되지 않음"이 나왔음
+NOAPPS = {"f": ["--disable", "apps", "--disable", "plugins", "--enable", "image_generation"]}
 def _codex(args, q, logpath, kind):
     """codex exec 를 --json 으로 돌려 기록을 남기고 (스레드 번호, 쓴 토큰) 을 돌려줌. 쓴 양은 사용기록에 쌓음"""
     tid, use = None, {}
     with open(logpath, "w", encoding="utf-8") as lf:
-        for _ in range(2):
+        for _ in range(4):
             cmd = [CODEX, "exec", "--json", "--skip-git-repo-check", *NOAPPS["f"], *args, "-"]
             r = subprocess.run(cmd, input=q, text=True, encoding="utf-8", errors="replace", capture_output=True, env=ENV, timeout=900)
             lf.write(r.stdout or ""); lf.write("\n--- stderr ---\n" + (r.stderr or ""))
-            # 옛 Codex라 기능 끄기 옵션을 모르면 옵션 빼고 다시
-            if NOAPPS["f"] and '"thread.started"' not in (r.stdout or "") and re.search(r"feature|--disable", r.stderr or "", re.I):
-                NOAPPS["f"] = []; continue
+            # 옛 Codex라 모르는 기능 이름이 있으면 그 이름만 빼고 다시 (모두 모르면 옵션 없이)
+            if NOAPPS["f"] and '"thread.started"' not in (r.stdout or "") and re.search(r"feature|--disable|--enable", r.stderr or "", re.I):
+                m = re.search(r"feature(?: flag)?:?\s*[`'\"]?([\w.-]+)", r.stderr or "", re.I)
+                f = NOAPPS["f"]
+                if m and m.group(1) in f:
+                    i = f.index(m.group(1)); NOAPPS["f"] = f[:i - 1] + f[i + 1:]
+                else: NOAPPS["f"] = []
+                log("Codex가 모르는 옵션이라 빼고 다시:", (m.group(1) if m else "전부"))
+                continue
             break
     for line in (r.stdout or "").splitlines():
         try: e = json.loads(line)
@@ -262,7 +269,11 @@ def _gptimg(out, prompt, images, mode=None):
 def _ver():
     try: v = open(os.path.join(SKILL, "버전.txt"), encoding="utf-8").read().strip()
     except OSError: v = "?"
-    return f" [버전 {v} · 방식 {IMG_MODE['m'] or '보통'}]"
+    if "cv" not in CXV:
+        try: CXV["cv"] = subprocess.run([CODEX, "--version"], capture_output=True, text=True, env=ENV, timeout=20).stdout.strip().split()[-1]
+        except Exception: CXV["cv"] = "?"
+    return f" [버전 {v} · 방식 {IMG_MODE['m'] or '보통'} · Codex {CXV['cv']}]"
+CXV = {}
 
 IMG_MODE = {"m": "approve" if config.IS_WIN else None}   # 그림 만들 때 쓸 방식 (막히면 다음 방식으로 바꿔 기억)
 _NEXT = {None: "approve", "approve": "full"}
