@@ -134,8 +134,19 @@ def codex_update():
     r = subprocess.run([npm, "install", "-g", "@openai/codex@latest"], timeout=600)
     print("  Codex 바꾸기 끝" if r.returncode == 0 else "  (Codex 바꾸기 실패, 지금 것으로 켭니다)")
 
+def vcredist():
+    """윈도우: Visual C++ 런타임이 없으면 설치 (글씨 인식 도구가 'DLL load failed' 로 안 켜졌음, 2026-11-30)"""
+    if PLAT != "윈도우": return
+    if os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "vcruntime140_1.dll")): return
+    wg = shutil.which("winget")
+    if not wg: print("  * Visual C++ 런타임이 없어요. 마이크로소프트 홈페이지에서 'VC++ 재배포 패키지 x64'를 설치해 주세요."); return
+    print("  글씨 인식에 필요한 Visual C++ 런타임 설치 중... (설치 창이 뜨면 허용해 주세요)", flush=True)
+    subprocess.run([wg, "install", "-e", "--id", "Microsoft.VCRedist.2015+.x64", "--accept-package-agreements", "--accept-source-agreements"], timeout=900)
+
 if __name__ == "__main__":
     try: main()
     except Exception as e: print("  (업데이트 중 문제가 있어 건너뜀)", e)
+    try: vcredist()
+    except Exception as e: print("  (런타임 확인 중 문제가 있어 건너뜀)", e)
     try: codex_update()
     except Exception as e: print("  (Codex 확인 중 문제가 있어 건너뜀)", e)

@@ -37,6 +37,11 @@ if errorlevel 1 (
 )
 
 echo [3/5] 보정 프로그램 설치 (몇 분 걸립니다)
+rem 글씨 인식·누끼 도구에 필요한 Visual C++ 런타임 (새 윈도우엔 없어서 "DLL load failed" 가 났음, 2026-11-30)
+if not exist "%SystemRoot%\System32\vcruntime140_1.dll" (
+  echo   Visual C++ 런타임을 설치합니다. 설치 창이 뜨면 허용해 주세요.
+  winget install -e --id Microsoft.VCRedist.2015+.x64 --accept-package-agreements --accept-source-agreements
+)
 if not exist ".venv\Scripts\python.exe" %PY% -m venv .venv
 ".venv\Scripts\python.exe" -m pip install --upgrade pip -q
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt -q

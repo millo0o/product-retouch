@@ -504,7 +504,7 @@ def main():
     P["outputs"]["original"] = "원본-web.jpg"; save()
 
     # 1. 원본 글씨 읽기
-    step("read", "진행", "맥 글씨 인식으로 읽는 중")
+    step("read", "진행", ("맥 " if MAC else "") + "글씨 인식으로 읽는 중")
     olines = read_all(SRC)
     OLINES[:] = olines
     zoom = os.path.join(WORK, "글씨확대.jpg")
@@ -640,7 +640,7 @@ def fix_and_finish(cur, truth, truth_lines, certain, alltok_n):
         if last and last[0] == cur:
             _, lines, bad, sh = last; LAST_SHEETS[:] = sh
         else:
-            step("check", "진행", "글씨 검사 중 (맥 글씨 인식 + 원본 줄과 맞대기)")
+            step("check", "진행", "글씨 검사 중 (" + ("맥 " if MAC else "") + "글씨 인식 + 원본 줄과 맞대기)")
             lines, bad = problems(cur, truth_lines, certain, truth)
         got = norm(" ".join(l["text"] for l in lines))
         rows = []
