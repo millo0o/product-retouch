@@ -168,6 +168,8 @@ def text_box(lines, W, H, margin=0.04):
 # 외부 연결(Canva 등 앱)·플러그인 끄기: 윈도우에서 GPT가 내장 그림 도구 대신 Canva로 그려 그림이 컴퓨터에 안 남았음 (2026-11-30)
 #   그림 기능(image_generation)은 켬: 윈도우 Codex에서 "이미지 생성 도구가 제공되지 않음"이 나왔음
 NOAPPS = {"f": ["--disable", "apps", "--disable", "plugins", "--enable", "image_generation"]}
+PLAN = {"p": None}   # 이 계정 ChatGPT 요금제 (GPT 부를 때 Codex 기록에서 알아냄)
+FREE_MSG = "무료 ChatGPT 요금제라 AI 보정을 할 수 없어요. 그림 만들기는 Plus 이상 요금제에서만 돼요"
 def _codex(args, q, logpath, kind):
     """codex exec 를 --json 으로 돌려 기록을 남기고 (스레드 번호, 쓴 토큰) 을 돌려줌. 쓴 양은 사용기록에 쌓음"""
     tid, use = None, {}
@@ -191,7 +193,7 @@ def _codex(args, q, logpath, kind):
         except Exception: continue
         if e.get("type") == "thread.started": tid = e.get("thread_id")
         if e.get("type") == "turn.completed": use = e.get("usage") or {}
-    try: usage.record(kind, use, tid, os.path.basename(OUT))
+    try: PLAN["p"] = usage.record(kind, use, tid, os.path.basename(OUT)) or PLAN["p"]
     except Exception as e: log("사용량 기록 실패", e)
     tok = int(use.get("input_tokens", 0)) + int(use.get("output_tokens", 0))
     P["tokens"] = P.get("tokens", 0) + tok
@@ -283,6 +285,8 @@ def _blocked(t):
 
 def gpt_image(out, prompt, images):
     open(out + ".질문.txt", "w", encoding="utf-8").write(prompt)
+    if PLAN["p"] == "free":   # 무료 요금제는 Codex 그림 도구가 없어 헛돌기만 함 → 바로 알려 줌
+        WHY["text"] = FREE_MSG; log(FREE_MSG); return False
     for _ in range(3):
         ok = _gptimg(out, prompt, images, IMG_MODE["m"])
         P["gpt"] += 1; save()
@@ -555,6 +559,8 @@ def main():
         step("retouch", "진행", "GPT가 사진을 새로 보정하는 중 (약 1~2분)")
         q = open(os.path.join(PROMPTS, "2-AI보정.txt")).read().replace("{글씨}", clean_truth(truth) or "(글씨 없음)")
         if not gpt_image(v1, q, [SRC, zoom]):
+            if PLAN["p"] == "free":
+                step("retouch", "실패", FREE_MSG); P["error"] = "무료 요금제라 AI 보정을 못 해요 (ChatGPT Plus 이상 필요)"; save(); sys.exit(2)
             step("retouch", "실패", "GPT 이미지 생성 실패" + (f" ({WHY['text']})" if WHY["text"] else "") + _ver()); P["error"] = "AI 보정 이미지를 만들지 못했어요"; save(); sys.exit(2)
         version(v1, "AI 보정")
         step("retouch", "완료", "보정본 1장")

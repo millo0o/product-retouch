@@ -57,6 +57,7 @@ def record(kind, use, tid, job):
             with open(tmp, "w", encoding="utf-8") as f: json.dump({"t": time.time(), "rate_limits": rls[-1]}, f, ensure_ascii=False)
             os.replace(tmp, LIMIT)
         with open(LOG, "a", encoding="utf-8") as f: f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return (rls[-1].get("plan_type") if rls else None)   # 요금제 (free / plus / pro ...)
 
 def _window(w):
     if not w: return None
