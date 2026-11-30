@@ -181,7 +181,27 @@ def _codex(args, q, logpath, kind):
     except Exception as e: log("사용량 기록 실패", e)
     tok = int(use.get("input_tokens", 0)) + int(use.get("output_tokens", 0))
     P["tokens"] = P.get("tokens", 0) + tok
+    _why(r, tid)
     return tid, use
+
+WHY = {"text": ""}   # 마지막 GPT 호출이 왜 안 됐는지 (실패하면 화면에 보여 줌)
+def _why(r, tid):
+    msgs, errs = [], []
+    for line in (r.stdout or "").splitlines():
+        try: e = json.loads(line)
+        except Exception: continue
+        it = e.get("item") or {}
+        if it.get("type") == "agent_message" and it.get("text"): msgs.append(it["text"].strip())
+        if e.get("type") in ("error", "turn.failed"):
+            er = e.get("error") if isinstance(e.get("error"), dict) else {}
+            errs.append(str(er.get("message") or e.get("message") or e.get("error") or ""))
+        if it.get("type") == "error" and it.get("message"): errs.append(it["message"])
+    tail = [x for x in (r.stderr or "").strip().splitlines() if x.strip() and "Reading prompt" not in x]
+    if errs: WHY["text"] = errs[-1]
+    elif not tid: WHY["text"] = "Codex가 실행되지 않음: " + (tail[-1] if tail else f"종료 코드 {r.returncode}")
+    elif msgs: WHY["text"] = "GPT 답: " + msgs[-1]
+    else: WHY["text"] = tail[-1] if tail else ""
+    WHY["text"] = " ".join(WHY["text"].split())[:160]
 
 def gpt_text(prompt, images, name):
     pf = os.path.join(WORK, name + ".질문.txt"); open(pf, "w", encoding="utf-8").write(prompt)
@@ -202,16 +222,28 @@ def _gptimg(out, prompt, images):
     q += "다 만들면 '완료'라고만 답해줘. 못 만들었으면 추측하지 말고 못 만들었다고 말해줘."
     args = ["-s", "workspace-write", "-C", d, "-o", os.path.join(d, f".{stem}.answer.md")]
     for i in images: args += ["-i", i]
+    t0 = time.time()
     tid, _ = _codex(args, q, os.path.join(d, f".{stem}.log"), "image")
-    if not (os.path.exists(out) and os.path.getsize(out) > 0) and tid:
-        gd = os.path.join(config.CODEX_HOME, "generated_images", tid)
-        pics = sorted((os.path.join(gd, f) for f in os.listdir(gd) if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))),
+    if not (os.path.exists(out) and os.path.getsize(out) > 0):
+        IMG = (".png", ".jpg", ".jpeg", ".webp")
+        gd = os.path.join(config.CODEX_HOME, "generated_images", tid or "-")
+        pics = sorted((os.path.join(gd, f) for f in os.listdir(gd) if f.lower().endswith(IMG)),
                       key=os.path.getmtime) if os.path.isdir(gd) else []
+        if not pics:   # 폴더 모양이 다른 버전 대비: 이번 호출 동안 생긴 그림 (그림 폴더 안 이 스레드 것 + 결과 폴더)
+            for root in (os.path.join(config.CODEX_HOME, "generated_images"), d):
+                if not os.path.isdir(root): continue
+                for dp, _dn, fns in os.walk(root):
+                    for f in fns:
+                        fp = os.path.join(dp, f)
+                        if f.lower().endswith(IMG) and os.path.getmtime(fp) >= t0 - 2 and not f.endswith("-web.jpg") \
+                           and (root == d or (tid and tid in fp)): pics.append(fp)   # 다른 사진 작업의 그림은 안 가져옴
+                if root == d: break
+            pics.sort(key=os.path.getmtime)
         if pics:
             log("GPT 그림 가져옴:", os.path.basename(pics[-1]))
             if pics[-1].lower().endswith(".png"): shutil.copy(pics[-1], out)
             else: _save(_open(pics[-1]), out) if not MAC else run(["sips", "-s", "format", "png", pics[-1], "--out", out])
-        else: log("GPT 그림을 찾지 못함 (기록:", os.path.join(d, f".{stem}.log"), ")")
+        else: log("GPT 그림을 찾지 못함:", WHY["text"], "(기록:", os.path.join(d, f".{stem}.log"), ")")
     return os.path.exists(out) and os.path.getsize(out) > 0
 
 def gpt_image(out, prompt, images):
@@ -482,7 +514,7 @@ def main():
         step("retouch", "진행", "GPT가 사진을 새로 보정하는 중 (약 1~2분)")
         q = open(os.path.join(PROMPTS, "2-AI보정.txt")).read().replace("{글씨}", clean_truth(truth) or "(글씨 없음)")
         if not gpt_image(v1, q, [SRC, zoom]):
-            step("retouch", "실패", "GPT 이미지 생성 실패"); P["error"] = "AI 보정 이미지를 만들지 못했어요"; save(); sys.exit(2)
+            step("retouch", "실패", "GPT 이미지 생성 실패" + (f" ({WHY['text']})" if WHY["text"] else "")); P["error"] = "AI 보정 이미지를 만들지 못했어요"; save(); sys.exit(2)
         version(v1, "AI 보정")
         step("retouch", "완료", "보정본 1장")
     if FAST:
@@ -517,7 +549,7 @@ def main():
                     cur = out; version(out, "라벨 다시 그림")
                     step("label", "완료", f"틀린 낱말 {len(bad)}개였던 글씨 부분을 다시 그려 겹침")
                 else: step("label", "실패", "겹쳐 맞추기 실패 → 그대로 진행")
-            else: step("label", "실패", "GPT 이미지 생성 실패 → 그대로 진행")
+            else: step("label", "실패", "GPT 이미지 생성 실패 → 그대로 진행" + (f" ({WHY['text']})" if WHY["text"] else ""))
         else:
             step("label", "건너뜀", f"틀린 낱말이 {len(bad)}개뿐이라 낱말만 고침")
 
