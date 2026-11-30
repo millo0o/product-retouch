@@ -165,13 +165,20 @@ def text_box(lines, W, H, margin=0.04):
     return (int(x0), int(y0), int(x1 - x0), int(y1 - y0))
 
 # ---------- GPT ----------
+# 외부 연결(Canva 등 앱)·플러그인 끄기: 윈도우에서 GPT가 내장 그림 도구 대신 Canva로 그려 그림이 컴퓨터에 안 남았음 (2026-11-30)
+NOAPPS = {"f": ["--disable", "apps", "--disable", "plugins"]}
 def _codex(args, q, logpath, kind):
     """codex exec 를 --json 으로 돌려 기록을 남기고 (스레드 번호, 쓴 토큰) 을 돌려줌. 쓴 양은 사용기록에 쌓음"""
-    cmd = [CODEX, "exec", "--json", "--skip-git-repo-check", *args, "-"]
     tid, use = None, {}
     with open(logpath, "w", encoding="utf-8") as lf:
-        r = subprocess.run(cmd, input=q, text=True, encoding="utf-8", errors="replace", capture_output=True, env=ENV, timeout=900)
-        lf.write(r.stdout or ""); lf.write("\n--- stderr ---\n" + (r.stderr or ""))
+        for _ in range(2):
+            cmd = [CODEX, "exec", "--json", "--skip-git-repo-check", *NOAPPS["f"], *args, "-"]
+            r = subprocess.run(cmd, input=q, text=True, encoding="utf-8", errors="replace", capture_output=True, env=ENV, timeout=900)
+            lf.write(r.stdout or ""); lf.write("\n--- stderr ---\n" + (r.stderr or ""))
+            # 옛 Codex라 기능 끄기 옵션을 모르면 옵션 빼고 다시
+            if NOAPPS["f"] and '"thread.started"' not in (r.stdout or "") and re.search(r"feature|--disable", r.stderr or "", re.I):
+                NOAPPS["f"] = []; continue
+            break
     for line in (r.stdout or "").splitlines():
         try: e = json.loads(line)
         except Exception: continue
@@ -201,6 +208,7 @@ def _why(r, tid):
     elif not tid:
         el = [x for x in tail if x.strip().lower().startswith("error")]   # 맨 끝 줄은 "--help 보세요" 라서 오류 줄을 찾음
         WHY["text"] = "Codex가 실행되지 않음: " + (el[-1] if el else tail[-1] if tail else f"종료 코드 {r.returncode}")
+    elif msgs and re.search(r"https?://", msgs[-1]): WHY["text"] = "GPT가 외부 사이트에 그림을 만들어 가져올 수 없음: " + msgs[-1]
     elif msgs: WHY["text"] = "GPT 답: " + msgs[-1]
     else: WHY["text"] = tail[-1] if tail else ""
     WHY["text"] = " ".join(WHY["text"].split())[:160]
@@ -219,7 +227,7 @@ def _gptimg(out, prompt, images, mode=None):
        GPT에게 복사 저장을 시키지 않고(윈도우는 명령 실행이 막혀 실패했음), Codex가 만든 그림 폴더(generated_images/<스레드>)에서 직접 가져옴"""
     d, name = os.path.dirname(os.path.abspath(out)), os.path.basename(out)
     stem = os.path.splitext(name)[0]
-    q = prompt + "\n\n" + "이미지 생성 도구(image_gen)로 1장만 만들어줘. 만든 그림은 프로그램이 알아서 가져가니 파일로 저장하거나 명령을 실행하지 말고, 설명서(SKILL.md)도 읽지 마.\n"
+    q = prompt + "\n\n" + "이미지 생성 도구(image_gen)로 1장만 만들어줘. 만든 그림은 프로그램이 알아서 가져가니 파일로 저장하거나 명령을 실행하지 말고, 설명서(SKILL.md)도 읽지 마. Canva 같은 외부 연결 도구는 절대 쓰지 말고 Codex 내장 image_gen만 써.\n"
     if images: q += "첨부 이미지는 참고용이야. 제품(병·라벨)이 첨부돼 있으면 라벨 글자·캐릭터·병 모양·색을 절대 바꾸지 말고 그대로 써.\n"
     q += "다 만들면 '완료'라고만 답해줘. 못 만들었으면 추측하지 말고 못 만들었다고 말해줘."
     # mode: None = 보통(쓰기 허용 칸막이), "approve" = 허락 요청을 자동 검토로 통과, "full" = 칸막이 없이
@@ -250,6 +258,11 @@ def _gptimg(out, prompt, images, mode=None):
             else: _save(_open(pics[-1]), out) if not MAC else run(["sips", "-s", "format", "png", pics[-1], "--out", out])
         else: log("GPT 그림을 찾지 못함:", WHY["text"], "(기록:", os.path.join(d, f".{stem}.log"), ")")
     return os.path.exists(out) and os.path.getsize(out) > 0
+
+def _ver():
+    try: v = open(os.path.join(SKILL, "버전.txt"), encoding="utf-8").read().strip()
+    except OSError: v = "?"
+    return f" [버전 {v} · 방식 {IMG_MODE['m'] or '보통'}]"
 
 IMG_MODE = {"m": "approve" if config.IS_WIN else None}   # 그림 만들 때 쓸 방식 (막히면 다음 방식으로 바꿔 기억)
 _NEXT = {None: "approve", "approve": "full"}
@@ -531,7 +544,7 @@ def main():
         step("retouch", "진행", "GPT가 사진을 새로 보정하는 중 (약 1~2분)")
         q = open(os.path.join(PROMPTS, "2-AI보정.txt")).read().replace("{글씨}", clean_truth(truth) or "(글씨 없음)")
         if not gpt_image(v1, q, [SRC, zoom]):
-            step("retouch", "실패", "GPT 이미지 생성 실패" + (f" ({WHY['text']})" if WHY["text"] else "")); P["error"] = "AI 보정 이미지를 만들지 못했어요"; save(); sys.exit(2)
+            step("retouch", "실패", "GPT 이미지 생성 실패" + (f" ({WHY['text']})" if WHY["text"] else "") + _ver()); P["error"] = "AI 보정 이미지를 만들지 못했어요"; save(); sys.exit(2)
         version(v1, "AI 보정")
         step("retouch", "완료", "보정본 1장")
     if FAST:
