@@ -25,14 +25,17 @@ button,input{font:inherit;color:inherit}
 .hdr{min-height:64px;padding:10px 0;gap:16px;display:flex;align-items:center;justify-content:space-between}
 .hdr h1{margin:0;font-size:28px;font-weight:600;letter-spacing:-0.02em}
 .hdr .note{font-size:14px;color:var(--sub)}
-.news{background:var(--wash);border:1px solid #D6E0F0;border-radius:14px;padding:14px 18px;margin-top:8px;display:flex;gap:16px;align-items:flex-start}
+/* 업데이트 안내 팝업 (가운데 창, 확인 눌러야 닫힘) */
+.news{position:fixed;inset:0;z-index:100;background:rgba(20,20,20,.38);display:flex;align-items:center;justify-content:center;padding:16px}
 .news[hidden]{display:none}
-.news .nb{flex:1;min-width:0}
-.news b{font-size:15px}
-.news ul{margin:6px 0 0;padding-left:18px;font-size:14px;color:var(--ink)}
-.news li{margin:2px 0}
-.news .nv{font-size:13px;color:var(--sub);margin-top:6px}
-.news button{min-height:36px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:#fff;cursor:pointer;font-size:14px;white-space:nowrap}
+.news .card{background:var(--card);border-radius:18px;box-shadow:0 18px 60px rgba(0,0,0,.22);width:min(520px,100%);max-height:calc(100vh - 32px);overflow:auto;padding:28px 28px 22px}
+.news h2{margin:0;font-size:22px;font-weight:600;letter-spacing:-0.02em}
+.news .sub{margin:4px 0 0;font-size:14px;color:var(--sub)}
+.news .ver{margin-top:20px}
+.news .ver h3{margin:0 0 6px;font-size:14px;font-weight:600;color:var(--accent)}
+.news ul{margin:0;padding-left:18px;font-size:15px;color:var(--ink)}
+.news li{margin:4px 0}
+.news button{display:block;width:100%;margin-top:24px;min-height:48px;border-radius:10px;border:0;background:var(--accent);color:#fff;font-size:16px;font-weight:600;cursor:pointer}
 /* 보정 중 알림 띠 (화면 위 가운데, 보정할 때만) + 오늘 사용량 */
 .busy{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:50;display:flex;align-items:center;gap:10px;max-width:calc(100vw - 32px);
   background:#fff;border:1px solid var(--line);border-radius:999px;padding:9px 18px 9px 14px;box-shadow:0 6px 24px rgba(0,0,0,.08);font-size:14px;white-space:nowrap;overflow:hidden}
@@ -193,7 +196,7 @@ button,input{font:inherit;color:inherit}
     <span class="hr"><span class="usage num" id="usage"></span><span class="note warn" id="live"></span></span>
   </header>
   <div class="busy" id="busy" role="status" aria-live="polite" hidden><span class="dot"></span><b>보정 중</b><span class="it num" id="busyit"></span></div>
-  <div class="news" id="news" hidden></div>
+  <div class="news" id="news" role="dialog" aria-modal="true" aria-labelledby="newst" hidden></div>
 
   <label class="drop empty" id="drop">
     <span class="t">사진을 끌어다 놓으세요</span>
@@ -438,10 +441,14 @@ async function usage() {
 usage(); setInterval(usage, 3000);
 fetch('/api/news').then(r => r.json()).then(n => {
   if (!n || !n.to) return;
-  const box = $('#news'), items = (n.notes || []).flatMap(x => x.items);
-  box.innerHTML = `<div class="nb"><b>새 버전으로 바뀌었어요 (${esc(n.from || '?')} → ${esc(n.to)})</b>${items.length ? `<ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}</div><button type="button" id="newsok">확인</button>`;
-  box.hidden = false;
-  $('#newsok').onclick = () => { box.hidden = true; fetch('/api/news/seen', {method: 'POST'}); };
+  const box = $('#news'), vers = (n.notes || []).filter(x => (x.items || []).length);
+  box.innerHTML = `<div class="card"><h2 id="newst">새 버전으로 바뀌었어요</h2><p class="sub num">${esc(n.from || '?')} → ${esc(n.to)}</p>`
+    + vers.map(v => `<div class="ver"><h3 class="num">${esc(v.ver)}</h3><ul>${v.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>`).join('')
+    + `<button type="button" id="newsok">확인</button></div>`;
+  box.hidden = false; $('#newsok').focus();
+  const close = () => { box.hidden = true; fetch('/api/news/seen', {method: 'POST'}); };
+  $('#newsok').onclick = close;
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !box.hidden) close(); });
 }).catch(() => {});
 </script>
 </body>
