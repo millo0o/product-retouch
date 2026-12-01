@@ -175,50 +175,6 @@ def labelfit(base, patch, x, y, w, h, out, scale=2.0, mode="text"):
     print("저장:", out, B.shape[1], "x", B.shape[0])
     return True
 
-def _outline_mask(rgb, ai_alpha):
-    """보정본은 깨끗한 흰 배경이라, 사진 가장자리에서부터 '밋밋한 곳'만 채워 들어가면 배경이 됨.
-       투명 비닐처럼 rembg가 배경으로 보고 지우는 부분도 봉지 테두리 선에서 막혀 제품으로 남음 (2026-12-01 쥐포 비닐 잘림).
-       그림자처럼 부드러운 곳은 선이 없어 배경으로 빠짐. 이상하게 나오면(너무 크거나 작으면) 쓰지 않음(0)."""
-    H, W = ai_alpha.shape
-    k = 1024 / max(H, W)
-    sm = cv2.resize(rgb, (max(1, int(W * k)), max(1, int(H * k))), interpolation=cv2.INTER_AREA)
-    g0 = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY).astype(np.float32)
-    hp = np.abs(cv2.GaussianBlur(g0, (0, 0), 0.8) - cv2.GaussianBlur(g0, (0, 0), 4))   # 뚜렷한 선만 (그림자처럼 서서히 변하는 곳은 0에 가까움)
-    wall = (hp > 2.5).astype(np.uint8)
-    wall = cv2.dilate(wall, np.ones((5, 5), np.uint8))   # 선 사이 작은 틈 막기
-    h, w = wall.shape
-    ff = np.zeros((h + 2, w + 2), np.uint8); ff[1:-1, 1:-1] = wall
-    seeds = [(x, 0) for x in range(0, w, 8)] + [(x, h - 1) for x in range(0, w, 8)] + [(0, y) for y in range(0, h, 8)] + [(w - 1, y) for y in range(0, h, 8)]
-    bg = np.zeros((h, w), np.uint8)
-    for x, y in seeds:
-        if wall[y, x] or bg[y, x]: continue
-        m = ff.copy()
-        cv2.floodFill(np.zeros((h, w), np.uint8), m, (x, y), 1, flags=4 | (2 << 8) | cv2.FLOODFILL_MASK_ONLY)
-        bg |= (m[1:-1, 1:-1] == 2).astype(np.uint8)
-    obj = (1 - bg).astype(np.uint8)
-    obj = cv2.erode(obj, np.ones((5, 5), np.uint8))   # 벽을 넓힌 만큼 되돌림
-    cnts, _ = cv2.findContours(obj, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not cnts: return np.zeros_like(ai_alpha)
-    big = max(cnts, key=cv2.contourArea)
-    obj = np.zeros_like(obj); cv2.drawContours(obj, [big], -1, 1, thickness=-1)
-    ai = cv2.resize((ai_alpha > 128).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
-    # 배경과 같은 흰색인데 바깥과 이어진 띠는 벗겨 냄: 제품 바깥 옅은 그림자 선에서 채우기가 멈추면
-    # 선과 제품 사이 흰 배경이 흰 테두리로 남았음 (2026-12-01 곱창김). AI 누끼가 제품이라 한 곳은 안 건드림
-    edge = np.concatenate([sm[0], sm[-1], sm[:, 0], sm[:, -1]]).astype(np.float32)
-    diff = np.abs(cv2.GaussianBlur(sm.astype(np.float32), (0, 0), 1.0) - np.median(edge, axis=0)).max(axis=2)
-    peel = obj.astype(bool) & (diff < 10) & ~cv2.dilate(ai, np.ones((3, 3), np.uint8)).astype(bool)
-    thin = obj.astype(bool) & ~cv2.morphologyEx(obj, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)).astype(bool) & ~ai.astype(bool)   # 그림자 선 자체 (가는 고리)
-    n, lab = cv2.connectedComponents((~obj.astype(bool) | peel | thin).astype(np.uint8), connectivity=8)
-    outside = set(np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))) - {0}
-    obj = (obj.astype(bool) & ~((peel | thin) & np.isin(lab, list(outside)))).astype(np.uint8)
-    obj = cv2.morphologyEx(obj, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))   # 벗기고 남은 실 같은 선 정리
-    ao, oo = int(ai.sum()), int(obj.sum())
-    x, y, bw, bh = cv2.boundingRect(big)
-    if ao == 0 or oo < ao * 0.9 or oo > ao * 2.2 or bw > w * 0.98 or bh > h * 0.98: return np.zeros_like(ai_alpha)
-    if (ai & obj).sum() < ao * 0.85: return np.zeros_like(ai_alpha)   # AI 누끼와 자리가 다르면 안 씀
-    obj = cv2.GaussianBlur(obj.astype(np.float32) * 255, (0, 0), 1.0)
-    return cv2.resize(obj, (W, H), interpolation=cv2.INTER_LINEAR).clip(0, 255).astype(np.uint8)
-
 _rembg = None
 def cutout(src, outdir):
     """보정본 한 장에서 누끼(투명 PNG) — 제품 둘레만 2% 여유 두고 잘라 냄. 누끼.png, 누끼-web.png"""
@@ -231,7 +187,7 @@ def cutout(src, outdir):
     rgba = remove(im, session=_rembg, post_process_mask=True)
     a = np.array(rgba)
     a[:, :, :3] = np.array(im)   # 색은 보정본 그대로 (rembg는 투명한 곳 색을 지워 둠)
-    alpha = np.maximum(a[:, :, 3], _outline_mask(np.array(im), a[:, :, 3]))   # 투명 비닐 봉지도 살림
+    alpha = a[:, :, 3]
     # 흰 라벨·반사처럼 배경과 비슷한 안쪽이 반투명으로 뚫리는 것 막기: 제품 바깥 윤곽 안쪽은 꽉 채움 (테두리 부드러움만 남김)
     solid0 = (alpha > 128).astype(np.uint8)
     cnts, _ = cv2.findContours(solid0, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
