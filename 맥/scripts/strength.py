@@ -9,7 +9,7 @@ import config
 BIN = os.path.join(config.ROOT, "bin")
 MAC = config.ENGINE == "mac"
 WARN_BELOW = 0.6   # 겹침 점수가 이보다 낮으면 "중간 강도에서 흐릿하게 겹쳐 보일 수 있어요" (쥐포 봉지 0.54, 병 0.63~0.88)
-VER = 3            # 원본맞춤 만드는 방식이 바뀌면 올림 (옛 것은 다시 만듦). 3 = 모양은 보정본, 원본 배경은 원본 누끼로 빼고 틈은 보정본으로
+VER = 4            # 4 = 누끼 칸 미리보기(원본맞춤누끼-web.png)도 만듦. 원본맞춤 만드는 방식이 바뀌면 올림 (옛 것은 다시 만듦). 3 = 모양은 보정본, 원본 배경은 원본 누끼로 빼고 틈은 보정본으로
 _locks = {}
 _glock = threading.Lock()
 
@@ -49,7 +49,8 @@ def prep(d):
     """사진 폴더 d (결과물/<번호>) 에 원본맞춤을 만들어 둠. 이미 있으면 그대로. 반환 {ok, score, warn, ...}"""
     with _lock(d):
         old = info(d)
-        if old and old.get("v") == VER and (old.get("ok") is False or os.path.exists(os.path.join(d, "원본맞춤-web.jpg"))): return old
+        if old and old.get("v") == VER and (old.get("ok") is False or os.path.exists(os.path.join(d, "원본맞춤-web.jpg"))):
+            old.setdefault("cutWeb", CUT_WEB if os.path.exists(os.path.join(d, CUT_WEB)) else None); return old
         ret, cut = os.path.join(d, "보정.png"), os.path.join(d, "누끼.png")
         origs = [f for f in glob.glob(os.path.join(d, "작업", "원본.*")) if not f.endswith(".txt")]
         if not (os.path.exists(ret) and os.path.exists(cut) and origs): return {"ok": False, "error": "보정본·누끼·원본 중 없는 게 있어요"}
@@ -66,8 +67,34 @@ def prep(d):
             if r.get("ok"): r["warn"] = r.get("score", 0) < WARN_BELOW; r["offset"] = list(off)
         r["v"] = VER
         import shutil; shutil.rmtree(os.path.join(d, "강도"), ignore_errors=True)   # 옛 방식으로 섞어 둔 받기 파일
+        if r.get("ok"):
+            try: _cut_web(d, r["offset"])
+            except Exception as e: r["cutWebError"] = f"{type(e).__name__}: {e}"[:200]
         with open(os.path.join(d, "강도.json"), "w", encoding="utf-8") as f: json.dump(r, f, ensure_ascii=False)
+        r["cutWeb"] = CUT_WEB if os.path.exists(os.path.join(d, CUT_WEB)) else None
         return r
+
+CUT_WEB = "원본맞춤누끼-web.png"
+
+def _cut_web(d, off):
+    """누끼 칸 미리보기용: 강도 0(원본 색)으로 섞은 누끼를 화면 크기(1400)로. 화면은 이 위에 누끼-web 을 투명도로 겹침"""
+    od = os.path.join(d, "강도"); os.makedirs(od, exist_ok=True)
+    o1, o2 = os.path.join(od, "보정-0.png"), os.path.join(od, "누끼-0.png")
+    args = (os.path.join(d, "보정.png"), os.path.join(d, "원본맞춤.jpg"), os.path.join(d, "누끼.png"), off[0], off[1], 0, o1, o2)
+    if MAC: res = _tool("mix", *args)
+    else:
+        import pyvision; res = pyvision.strength_mix(*args)
+    if not res.get("ok"): raise RuntimeError(res.get("error") or "섞기 실패")
+    dst = os.path.join(d, CUT_WEB)
+    if MAC:   # sips -Z 는 작은 그림을 키우기도 해서, 1400 보다 클 때만 줄임
+        wh = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", o2], capture_output=True, text=True).stdout.split()
+        big = max(int(wh[i + 1]) for i, t in enumerate(wh) if t in ("pixelWidth:", "pixelHeight:")) > 1400
+        if big: subprocess.run(["sips", "-Z", "1400", o2, "--out", dst], capture_output=True, timeout=120)
+        else: import shutil; shutil.copy(o2, dst)
+    else:
+        from PIL import Image
+        im = Image.open(o2); im.thumbnail((1400, 1400), Image.LANCZOS); im.save(dst)
+    if not os.path.exists(dst): raise RuntimeError("누끼 미리보기를 못 만듦")
 
 def mix(d, s):
     """강도 s(0~100)로 섞은 (보정본, 누끼) 파일 경로. 100이면 원래 파일 그대로"""
