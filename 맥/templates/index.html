@@ -137,6 +137,15 @@ button,input{font:inherit;color:inherit}
 .view{margin:20px auto 0;width:100%;max-width:480px;aspect-ratio:1;border-radius:16px;border:1px solid #E2E2E2;overflow:hidden;background:#fff;display:flex;align-items:center;justify-content:center}
 .view img{width:100%;height:100%;object-fit:contain;display:block;cursor:zoom-in}
 .view.checker{background-color:#fff;background-image:linear-gradient(45deg,#ECECEC 25%,transparent 25%),linear-gradient(-45deg,#ECECEC 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#ECECEC 75%),linear-gradient(-45deg,transparent 75%,#ECECEC 75%);background-size:24px 24px;background-position:0 0,0 12px,12px -12px,-12px 0}
+.view.stack{position:relative}
+.view.stack img{position:absolute;inset:0}
+.str{max-width:480px;margin:14px auto 0;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 12px}
+.str .end{font-size:13px;color:var(--sub);white-space:nowrap}
+.str input{width:100%;height:28px;margin:0;accent-color:var(--accent);cursor:pointer}
+.str .val{grid-column:1/-1;text-align:center;font-size:14px;color:var(--ink)}
+.str .val b{color:var(--accent);font-weight:600}
+.str .note{grid-column:1/-1;text-align:center;font-size:12px;color:var(--sub)}
+.str .note.warn{color:#9A5B13}
 .view .wait{font-size:14px;color:var(--sub);padding:24px;text-align:center}
 .cmpbtn{display:block;margin:8px auto 0}
 .cmp{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:8px}
@@ -261,6 +270,19 @@ const checked = new Set();
 const enc = s => encodeURIComponent(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const pillCls = {'대기':'p-wait','보정 중':'p-run','완료':'p-done','실패':'p-fail'};
+const STR = {}, STRINFO = {}; let DRAG = false;   // 사진별 보정 강도(0~100, 100 = AI 그대로) · 준비 정보 · 막대 끄는 중
+async function strPrep(j) {
+  if (STRINFO[j.id]) return;
+  STRINFO[j.id] = {loading: true};
+  try { STRINFO[j.id] = await (await fetch('/api/strength?id=' + j.id, {cache: 'no-store'})).json(); }
+  catch (e) { STRINFO[j.id] = {ok: false, error: '연결 실패'}; }
+  if (j.id === SEL && !DRAG) renderResult();
+}
+const strDl = (j, kind, s) => {
+  const o = j.report?.outputs || {};
+  return s >= 100 ? `${file(j, kind === 'cutout' ? (o.cutout || '누끼.png') : (o.retouched || '보정.png'))}?dl=1` : `/api/strength/dl?id=${j.id}&s=${s}&kind=${kind}`;
+};
+const strTxt = s => s >= 100 ? 'AI 보정 그대로' : s <= 0 ? '원본 그대로' : `AI 보정 ${s}%`;
 const file = (j, f) => `/files/${j.id}/${f.split('/').map(enc).join('/')}`;
 
 // ---- 올리기 ----
@@ -349,6 +371,11 @@ function renderResult() {
   const src = TAB === 'retouched' ? showRet : imgs[TAB];
   const stCls = {'진행':'run','완료':'done','실패':'fail','건너뜀':'skip'};
   const t = rp.text;
+  if (!done) { delete STRINFO[j.id]; delete STR[j.id]; }   // 다시 보정하면 처음부터
+  const strOn = done && TAB !== 'original' && imgs.retouched;
+  if (strOn) strPrep(j);
+  const si = STRINFO[j.id] || {loading: true}, sv = STR[j.id] ?? 100;
+  const stk = strOn && TAB === 'retouched' && si.ok && si.web;
   box.innerHTML = `
     <div class="rhead"><h2>${esc(j.name)}</h2><span class="pill ${pillCls[j.status]}">${j.status}</span></div>
     <div class="seg" role="tablist">
@@ -356,15 +383,26 @@ function renderResult() {
       <button class="${TAB==='retouched'?'on':''}" data-tab="retouched" ${showRet?'':'disabled'}>보정본</button>
       <button class="${TAB==='cutout'?'on':''}" data-tab="cutout" ${imgs.cutout?'':'disabled'}>누끼</button>
     </div>
-    <div class="view ${TAB==='cutout'?'checker':''}">
-      ${src ? `<img src="${file(j, src)}" alt="" data-zoom>` : `<div class="wait">${j.status==='대기'?'순서를 기다리고 있어요':'보정본을 만드는 중이에요'}</div>`}
+    <div class="view ${TAB==='cutout'?'checker':''} ${stk?'stack':''}">
+      ${stk ? `<img src="${file(j, si.web)}" alt="원본에 가까운 사진"><img id="strtop" src="${file(j, src)}" alt="" data-zoom style="opacity:${sv/100}">`
+        : src ? `<img src="${file(j, src)}" alt="" data-zoom>` : `<div class="wait">${j.status==='대기'?'순서를 기다리고 있어요':'보정본을 만드는 중이에요'}</div>`}
     </div>
+    ${strOn ? `<div class="str">
+      <span class="end">원본</span>
+      <input type="range" id="strin" min="0" max="100" step="5" value="${sv}" aria-label="보정 강도" ${si.ok ? '' : 'disabled'}>
+      <span class="end">AI 보정</span>
+      <div class="val" id="strval">보정 강도 <b class="num">${strTxt(sv)}</b></div>
+      ${si.loading ? `<div class="note">강도 막대 준비 중… (처음 한 번 몇 초)</div>`
+        : !si.ok ? `<div class="note">강도 조절을 쓸 수 없어요: ${esc(si.error || '')}</div>`
+        : si.warn ? `<div class="note warn">AI가 모양을 많이 바꾼 사진이라 중간 강도에서는 두 장이 겹쳐 흐릿해 보일 수 있어요.</div>`
+        : `<div class="note">${TAB==='cutout' ? '누끼도 이 강도로 받아져요. 미리보기는 보정본 칸에서 볼 수 있어요.' : '받기 버튼을 누르면 보정본·누끼 모두 이 강도로 받아져요.'}</div>`}
+    </div>` : ''}
     ${TAB==='retouched' && !imgs.retouched && last ? `<div class="meta" style="text-align:center">지금 단계 그림: ${esc(last.label)} (아직 끝나지 않았어요)</div>` : ''}
     ${imgs.original && showRet ? `<button class="tbtn cmpbtn" id="cmpbtn">${CMP ? '비교 닫기' : '원본·보정본 비교 보기'}</button>` : ''}
     ${CMP && imgs.original && showRet ? `<div class="cmp"><figure><figcaption>원본</figcaption><img src="${file(j, imgs.original)}" alt="원본" data-zoom></figure><figure><figcaption>보정본</figcaption><img src="${file(j, showRet)}" alt="보정본" data-zoom></figure></div>` : ''}
     <div class="dls">
-      <a class="btn" ${done?`href="${file(j, o.retouched)}?dl=1"`:'aria-disabled="true"'}>보정본 받기</a>
-      <a class="btn" ${done&&o.cutout?`href="${file(j, o.cutout)}?dl=1"`:'aria-disabled="true"'}>누끼 받기</a>
+      <a class="btn" id="dlret" ${done?`href="${strDl(j, 'retouched', sv)}"`:'aria-disabled="true"'}>보정본 받기</a>
+      <a class="btn" id="dlcut" ${done&&o.cutout?`href="${strDl(j, 'cutout', sv)}"`:'aria-disabled="true"'}>누끼 받기</a>
       ${done && qual(j)==='fast' ? `<button class="deepbtn" id="deepbtn">꼼꼼 보정하기</button>` : (qual(j)==='deep' && (j.status==='보정 중'||j.status==='대기') && j.deepFrom ? `<button class="deepbtn" disabled>꼼꼼 보정 중</button>` : '')}
     </div>
     ${done && qual(j)==='fast' ? `<div class="deepnote">현재 빠른 보정본에서 이어서 라벨과 틀린 낱말을 고칩니다.</div>` : ''}
@@ -412,6 +450,17 @@ $('#result').addEventListener('click', e => {
   if (e.target.id === 'retry') { fetch('/api/retry?id=' + SEL, {method: 'POST'}).then(refresh); return; }
   if (e.target.dataset.zoom !== undefined) { const z = $('#zoom'); z.querySelector('img').src = e.target.src; z.classList.toggle('sheet', !!e.target.closest('.sheets')); z.classList.add('on'); z.scrollTop = 0; }
 });
+$('#result').addEventListener('input', e => {
+  if (e.target.id !== 'strin') return;
+  const j = JOBS.find(x => x.id === SEL); if (!j) return;
+  const v = +e.target.value; STR[j.id] = v;
+  const top = $('#strtop'); if (top) top.style.opacity = v / 100;
+  $('#strval').innerHTML = `보정 강도 <b class="num">${strTxt(v)}</b>`;
+  $('#dlret').href = strDl(j, 'retouched', v);
+  if (j.report?.outputs?.cutout) $('#dlcut').href = strDl(j, 'cutout', v);
+});
+$('#result').addEventListener('pointerdown', e => { if (e.target.id === 'strin') DRAG = true; });
+addEventListener('pointerup', () => { if (DRAG) { DRAG = false; } });
 $('#zoom').addEventListener('click', () => $('#zoom').classList.remove('on'));
 
 // ---- 갱신 (1초마다) ----
@@ -420,7 +469,7 @@ function render() {
   const has = JOBS.length > 0;
   drop.classList.toggle('empty', !has);
   $('#work').hidden = !has;
-  renderList(); renderZip(); renderResult();
+  renderList(); renderZip(); if (!DRAG) renderResult();
 }
 async function refresh() {
   try {

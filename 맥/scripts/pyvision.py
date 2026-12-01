@@ -250,6 +250,105 @@ def cutout(src, outdir):
     H, W = alpha.shape
     a = a[max(0, y0 - pad):min(H, y1 + pad + 1), max(0, x0 - pad):min(W, x1 + pad + 1)]
     out = Image.fromarray(a, "RGBA"); out.save(os.path.join(outdir, "누끼.png"))
+    import json   # 보정본에서 잘라 낸 자리 (강도 막대가 씀, 맥 retouch 의 report.json 과 같은 모양)
+    with open(os.path.join(outdir, "report.json"), "w", encoding="utf-8") as f:
+        json.dump({"cutout": {"size": [int(a.shape[1]), int(a.shape[0])], "offset": [int(max(0, x0 - pad)), int(max(0, y0 - pad))]}}, f)
     web = out.copy(); web.thumbnail((1400, 1400), Image.LANCZOS); web.save(os.path.join(outdir, "누끼-web.png"))
     print("누끼:", out.size)
     return True
+
+
+# ---------- 보정 강도 막대 (맥 bin/strength 와 같은 일) ----------
+def _edge_score(R, img, m):
+    """제품 안(m)에서 두 사진 윤곽선이 얼마나 같은 자리에 있는지 (1에 가까울수록 잘 겹침)"""
+    k = 400 / max(R.shape[:2]); sz = (max(1, int(R.shape[1] * k)), max(1, int(R.shape[0] * k)))
+    def e(x):
+        g = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(x, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 1.0)
+        return cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=1), cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=1))
+    mm = cv2.resize(m, sz, interpolation=cv2.INTER_AREA) > 200
+    a, b = e(R)[mm].astype(np.float64), e(img)[mm].astype(np.float64)
+    d = np.sqrt((a * a).sum() * (b * b).sum())
+    return float((a * b).sum() / d) if d > 0 else 0.0
+
+def _full_alpha(R, cut_path, ox, oy):
+    c = np.array(Image.open(cut_path).convert("RGBA"))
+    m = np.zeros(R.shape[:2], np.uint8); h, w = c.shape[:2]
+    m[oy:oy + h, ox:ox + w] = c[:h, :w, 3][:m.shape[0] - oy, :m.shape[1] - ox]
+    return m, c
+
+def strength_prep(ret, orig, cut_path, ox, oy, out):
+    """원본을 보정본 위치에 맞춰 겹친 '원본맞춤'(제품 부분만 원본, 배경은 보정본)을 out(.jpg)과 out-web.jpg 로. 반환 {ok, score, how}"""
+    global _rembg
+    R = load(ret); O = load(orig); H, W = R.shape[:2]
+    m, _ = _full_alpha(R, cut_path, ox, oy)
+    ys, xs = np.where(m > 128)
+    if not len(xs): return {"ok": False, "error": "누끼가 비었어요"}
+    Rb = (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)
+    # 1. 원본 제품 상자 (rembg, 작게 줄여서)
+    from rembg import remove, new_session
+    with _lock:
+        if _rembg is None: _rembg = new_session("isnet-general-use")
+    k0 = min(1.0, 1024 / max(O.shape[:2]))
+    small = cv2.resize(O, (int(O.shape[1] * k0), int(O.shape[0] * k0)), interpolation=cv2.INTER_AREA)
+    oa = np.array(remove(Image.fromarray(small), session=_rembg, only_mask=True, post_process_mask=True))
+    n, lab, st, _ = cv2.connectedComponentsWithStats((oa > 128).astype(np.uint8))
+    if n < 2: return {"ok": False, "error": "원본에서 제품을 못 찾음"}
+    c = lab[lab.shape[0] // 2, lab.shape[1] // 2]
+    if c == 0: c = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    x, y, w, h = st[c, :4] / k0
+    # 2. 대충 맞춤: 원본 제품 상자 → 보정본 제품 상자
+    A = np.float64([[(Rb[2] - Rb[0]) / w, 0, Rb[0] - x * (Rb[2] - Rb[0]) / w], [0, (Rb[3] - Rb[1]) / h, Rb[1] - y * (Rb[3] - Rb[1]) / h], [0, 0, 1]])
+    best = cv2.warpPerspective(O, A, (W, H), flags=cv2.INTER_LINEAR, borderValue=(255, 255, 255))
+    best = np.where(m[:, :, None] > 0, best, R)
+    score, how = _edge_score(R, best, m), "box"
+    # 3. 정밀 맞춤 (SIFT + 호모그래피, 작게 줄여서)
+    k = 1024 / max(H, W); sz = (int(W * k), int(H * k))
+    g1 = cv2.cvtColor(cv2.resize(R, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    g2 = cv2.cvtColor(cv2.resize(best, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    ms = cv2.resize(m, sz, interpolation=cv2.INTER_NEAREST)
+    sift = cv2.SIFT_create(nfeatures=4000)
+    k1, d1 = sift.detectAndCompute(g2, ms); k2, d2 = sift.detectAndCompute(g1, ms)
+    if d1 is not None and d2 is not None and len(k1) >= 12 and len(k2) >= 12:
+        good = [p for p, q in (t for t in cv2.BFMatcher(cv2.NORM_L2).knnMatch(d1, d2, k=2) if len(t) == 2) if p.distance < 0.75 * q.distance]
+        if len(good) >= 12:
+            M, inl = cv2.findHomography(np.float32([k1[g.queryIdx].pt for g in good]), np.float32([k2[g.trainIdx].pt for g in good]), cv2.RANSAC, 3.0)
+            if M is not None and inl is not None and inl.sum() >= 10:
+                S = np.diag([k, k, 1.0]); Mf = np.linalg.inv(S) @ M @ S
+                pc = np.float32([[Rb[0], Rb[1]], [Rb[2], Rb[1]], [Rb[0], Rb[3]], [Rb[2], Rb[3]]]).reshape(-1, 1, 2)
+                mv = np.abs(cv2.perspectiveTransform(pc, Mf) - pc).max()
+                if mv < 0.12 * max(Rb[2] - Rb[0], Rb[3] - Rb[1]):
+                    cand = cv2.warpPerspective(O, Mf @ A, (W, H), flags=cv2.INTER_LINEAR, borderValue=(255, 255, 255))
+                    cand = np.where(m[:, :, None] > 0, cand, R)
+                    sc = _edge_score(R, cand, m)
+                    if sc > score: best, score, how = cand, sc, "homography"
+    # 4. 부분별로 조금씩 밀어 맞춤 (광학 흐름 → 부드럽게 → 원본을 픽셀마다 옮김)
+    g2 = cv2.cvtColor(cv2.resize(best, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(g1, g2, None)   # 보정본 픽셀 → 원본맞춤에서 같은 곳
+    r = max(2, sz[0] // 120) * 2 + 1
+    for _ in range(2): flow = cv2.blur(flow, (r, r))
+    lim = max(sz) * 0.04; flow = np.clip(flow, -lim, lim)
+    fu = cv2.resize(flow[:, :, 0], (W, H)) / k; fv = cv2.resize(flow[:, :, 1], (W, H)) / k
+    gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+    cand = cv2.remap(best, gx + fu, gy + fv, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    cand = np.where(m[:, :, None] > 0, cand, R)
+    sc = _edge_score(R, cand, m)
+    if sc > score + 0.01: best, score, how = cand, sc, "flow"
+    # 5. 제품 부분(누끼 모양)만 원본, 나머지는 보정본
+    af = (m.astype(np.float32) / 255)[:, :, None]
+    mixed = (best.astype(np.float32) * af + R.astype(np.float32) * (1 - af)).round().clip(0, 255).astype(np.uint8)
+    im = Image.fromarray(mixed); im.save(out, quality=92)
+    web = im.copy(); web.thumbnail((1400, 1400), Image.LANCZOS); web.save(os.path.splitext(out)[0] + "-web.jpg", quality=85)
+    return {"ok": True, "score": round(score, 3), "how": how}
+
+def strength_mix(ret, mixed, cut_path, ox, oy, s, out_ret, out_cut):
+    """강도 s(0~100, 100 = AI 보정 그대로)대로 섞은 보정본·누끼 저장"""
+    t = max(0.0, min(1.0, float(s) / 100))
+    R = load(ret).astype(np.float32); M = load(mixed).astype(np.float32)
+    B = (M * (1 - t) + R * t).round().clip(0, 255).astype(np.uint8)
+    Image.fromarray(B).save(out_ret)
+    c = np.array(Image.open(cut_path).convert("RGBA")); h, w = c.shape[:2]
+    mc = M[oy:oy + h, ox:ox + w]
+    rgb = (mc * (1 - t) + c[:mc.shape[0], :mc.shape[1], :3].astype(np.float32) * t).round().clip(0, 255).astype(np.uint8)
+    o = c.copy(); o[:mc.shape[0], :mc.shape[1], :3] = rgb
+    Image.fromarray(o, "RGBA").save(out_cut)
+    return {"ok": True}

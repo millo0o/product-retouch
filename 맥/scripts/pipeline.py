@@ -678,6 +678,16 @@ def fix_and_finish(cur, truth, truth_lines, certain, alltok_n):
         if os.path.exists(os.path.join(cutdir, a)): shutil.copy(os.path.join(cutdir, a), os.path.join(OUT, b))
     P["outputs"].update({"retouched": "보정.png", "previewRetouched": "보정-web.jpg", "cutout": "누끼.png", "previewCutout": "누끼-web.png"})
     W2, H2 = size(final); P["outputs"]["size"] = [W2, H2]
+    # 보정 강도 막대용: 원본을 보정본 자리에 맞춰 겹친 사진 (옛 것은 지우고 새로)
+    for f in ("강도.json", "원본맞춤.jpg", "원본맞춤-web.jpg"):
+        try: os.remove(os.path.join(OUT, f))
+        except OSError: pass
+    shutil.rmtree(os.path.join(OUT, "강도"), ignore_errors=True)
+    step("finish", "진행", "보정 강도 막대 준비 중")
+    try:
+        import strength
+        r = strength.prep(OUT); log("강도 막대 준비", r)
+    except Exception as e: log("강도 막대 준비 실패", e)
     step("finish", "완료", f"보정본 {W2}×{H2} · 누끼 PNG")
     P["done"] = True; save()
     log("끝", P["gpt"], "번 GPT 사용")

@@ -224,7 +224,7 @@ let cut = CGImage(width: cw, height: ch, bitsPerComponent: 8, bitsPerPixel: 32, 
                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
 let cutURL = outDir.appendingPathComponent("누끼.png")
 if let dst = CGImageDestinationCreateWithURL(cutURL as CFURL, UTType.png.identifier as CFString, 1, nil) { CGImageDestinationAddImage(dst, cut, nil); CGImageDestinationFinalize(dst) }
-report["cutout"] = ["size": [cw, ch], "edgePixels": edgeFixed]
+report["cutout"] = ["size": [cw, ch], "edgePixels": edgeFixed, "offset": [cx0, cy0]]   // offset = 보정본에서 잘라 낸 왼쪽 위 (강도 막대가 씀)
 
 // 5-2. 흰 배경본 (정사각, 제품 80%) + 부드러운 바닥 그림자 (제품 모양에서 만든 것, 원본 조각 아님)
 let cutCI = CIImage(cgImage: cut)

@@ -11,7 +11,7 @@ fi
 echo "[1/3] 글씨 인식·누끼 도구 만들기 (맥 내장 기능 사용)"
 mkdir -p bin
 ok=1
-for t in ocr labelfit stack retouch; do
+for t in ocr labelfit stack retouch strength; do
   swiftc -O -o "bin/$t" "scripts/mac/$t.swift" 2>/dev/null || ok=0
 done
 if [[ $ok == 0 ]]; then

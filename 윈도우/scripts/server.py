@@ -8,6 +8,7 @@
   POST /api/remove?id=    목록에서 빼기 (파일은 휴지통 폴더로 이동, 지우지 않음)
   GET  /files/<id>/<파일>  결과 이미지 (?dl=1 이면 "원본이름_누끼.png" 이름으로 다운로드)
   GET  /api/zip?ids=a,b&kinds=retouched,cutout,white   여러 장 한꺼번에 zip 다운로드
+  GET  /api/strength?id=   보정 강도 막대 준비 (원본맞춤-web.jpg + 겹침 점수) / /api/strength/dl?id=&s=0~100&kind=retouched|cutout 그 강도로 받기
   GET  /api/account        지금 GPT(ChatGPT) 계정 이메일·요금제 + 계정 바꾸기 진행 상태
   POST /api/account/switch 계정 바꾸기 시작 (codex login → 브라우저에서 새 계정으로 로그인) / cancel 그만두기
 사용법: server.py [작업 폴더] [포트]   (안 주면 config.json → 기본 ~/Desktop/제품보정, 8767)
@@ -173,6 +174,25 @@ class H(http.server.BaseHTTPRequestHandler):
                 label = next((v[1] for v in KINDS.values() if v[0] == parts[-1]), os.path.splitext(parts[-1])[0])
                 extra["Content-Disposition"] = "attachment; filename*=UTF-8''" + urllib.parse.quote(f"{base}_{label}{ext}")
             return self.send(200, open(fp, "rb").read(), ctype, extra)
+        if path == "/api/strength":   # 보정 강도 막대 준비 (원본을 보정본 자리에 맞춰 겹친 사진, 처음 한 번 몇 초)
+            j = find(qs.get("id", ""))
+            if not j or j["status"] != "완료": return self.send(404, {"ok": False, "error": "완료된 사진이 아니에요"})
+            import strength
+            r = strength.prep(os.path.join(OUT, j["id"]))
+            return self.send(200, dict(r, web="원본맞춤-web.jpg") if r.get("ok") else r)
+        if path == "/api/strength/dl":   # 고른 강도로 보정본(kind=retouched) 또는 누끼(kind=cutout) 받기
+            j = find(qs.get("id", ""))
+            if not j or j["status"] != "완료": return self.send(404, {"error": "없음"})
+            import strength
+            try: s = max(0, min(100, int(qs.get("s", "100"))))
+            except ValueError: s = 100
+            try: f1, f2 = strength.mix(os.path.join(OUT, j["id"]), s)
+            except Exception as e: return self.send(500, {"error": str(e)})
+            kind = qs.get("kind", "retouched")
+            fp = f2 if kind == "cutout" else f1
+            label = KINDS.get(kind, KINDS["retouched"])[1] + ("" if s >= 100 else f"_강도{s}")
+            name = f"{os.path.splitext(j['name'])[0]}_{label}.png"
+            return self.send(200, open(fp, "rb").read(), "image/png", {"Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(name)})
         if path == "/api/zip":
             ids = [i for i in qs.get("ids", "").split(",") if i]
             kinds = [k for k in qs.get("kinds", "retouched,cutout").split(",") if k in KINDS]
