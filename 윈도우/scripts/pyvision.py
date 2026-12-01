@@ -328,9 +328,37 @@ def strength_prep(ret, orig, cut_path, ox, oy, out):
     #    → 강도 막대는 모양이 아니라 느낌(색·빛·질감)만 바꿈. 모양이 다른 두 장을 섞으면 겹쳐 보여서 (2026-12-01)
     af = (m.astype(np.float32) / 255)[:, :, None]
     mixed = (over(bestA, R).astype(np.float32) * af + R.astype(np.float32) * (1 - af)).round().clip(0, 255).astype(np.uint8)
+    mixed = _soft_orig(R, mixed)
     im = Image.fromarray(mixed); im.save(out, quality=92)
     web = im.copy(); web.thumbnail((1400, 1400), Image.LANCZOS); web.save(os.path.splitext(out)[0] + "-web.jpg", quality=85)
     return {"ok": True, "score": round(score, 3), "how": how}
+
+def _soft_orig(R, A):
+    """글씨가 겹쳐 보이지 않게 (2026-12-01 망고, 맥 strength.swift 8번과 같은 방식):
+    보정본 R + (원본맞춤 A - R)의 차이 중 글씨·윤곽 둘레와 글씨 가까이 큰 차이는 빼고 부드럽게 메운 것.
+    → 글씨·윤곽은 늘 AI 것, 구김·빛 반사·색만 원본 쪽"""
+    r = R.astype(np.float32) / 255; m = A.astype(np.float32) / 255
+    h, w = r.shape[:2]; ks = max(h, w) / 1254
+    ss = lambda x, a, b: (lambda t: t * t * (3 - 2 * t))(np.clip((x - a) / (b - a), 0, 1))
+    def zone(img, rad):
+        gx = cv2.Sobel(img, cv2.CV_32F, 1, 0, ksize=3); gy = cv2.Sobel(img, cv2.CV_32F, 0, 1, ksize=3)
+        e = np.sqrt(gx * gx + gy * gy).max(axis=2) / 2
+        k = max(1, int(round(rad * ks)))
+        return cv2.dilate(e, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
+    d = np.clip(m - r, -0.4, 0.4); amag = np.abs(d).max(axis=2)
+    e = np.maximum(zone(r, 3), zone(m, 3))
+    wt = (1 - ss(e, 0.15, 0.45)) * (1 - ss(zone(r, 12), 0.15, 0.45) * ss(amag, 0.12, 0.25))
+    dw = d * wt[..., None]
+    def fill(sg):   # 넓이 sg 로 메운 차이와 그 믿음 정도
+        bd = cv2.GaussianBlur(dw, (0, 0), sg * ks, borderType=cv2.BORDER_REPLICATE)
+        bw = cv2.GaussianBlur(wt, (0, 0), sg * ks, borderType=cv2.BORDER_REPLICATE)
+        return bd / np.maximum(bw, 5e-4)[..., None], bw[..., None]
+    # 빈 곳(글씨 둘레)은 가까운 값부터, 모자라면 점점 넓게(3·12·40) → 라벨 색이 크게 다를 때 글씨 둘레 테두리가 안 생김
+    (d1, w1), (d2, w2), (d3, w3) = fill(3), fill(12), fill(40)
+    c1, c2 = ss(w1, 0.05, 0.35), ss(w2, 0.05, 0.35)
+    D = (d3 * ss(w3, 0.0, 0.05)) * (1 - c2) + d2 * c2
+    D = D * (1 - c1) + d1 * c1
+    return (np.clip(r + D, 0, 1) * 255).round().astype(np.uint8)
 
 def strength_mix(ret, mixed, cut_path, ox, oy, s, out_ret, out_cut):
     """강도 s(0~100, 100 = AI 보정 그대로)대로 섞은 보정본·누끼 저장"""

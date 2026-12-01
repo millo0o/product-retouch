@@ -9,7 +9,7 @@ import config
 BIN = os.path.join(config.ROOT, "bin")
 MAC = config.ENGINE == "mac"
 WARN_BELOW = 0.6   # 겹침 점수가 이보다 낮으면 "중간 강도에서 흐릿하게 겹쳐 보일 수 있어요" (쥐포 봉지 0.54, 병 0.63~0.88)
-VER = 4            # 4 = 누끼 칸 미리보기(원본맞춤누끼-web.png)도 만듦. 원본맞춤 만드는 방식이 바뀌면 올림 (옛 것은 다시 만듦). 3 = 모양은 보정본, 원본 배경은 원본 누끼로 빼고 틈은 보정본으로
+VER = 5            # 5 = 원본맞춤을 "보정본 + 원본 차이(글씨 둘레 뺌)"로 → 섞어도 글씨가 겹치지 않음. 4 = 누끼 칸 미리보기(원본맞춤누끼-web.png)도 만듦. 원본맞춤 만드는 방식이 바뀌면 올림 (옛 것은 다시 만듦). 3 = 모양은 보정본, 원본 배경은 원본 누끼로 빼고 틈은 보정본으로
 _locks = {}
 _glock = threading.Lock()
 
@@ -96,6 +96,12 @@ def _cut_web(d, off):
         im = Image.open(o2); im.thumbnail((1400, 1400), Image.LANCZOS); im.save(dst)
     if not os.path.exists(dst): raise RuntimeError("누끼 미리보기를 못 만듦")
 
+def ai_weight(s):
+    """막대 값 s(0~100) → 실제로 섞는 AI 비율(0~100). AI 쪽으로 기운 비율 (2026-12-01 망고: 50%에서 보정이 너무 약해 보임)
+    원본 쪽 몫 = (1 - s)^2 → 50%면 원본 느낌 1/4만. 화면(templates/index.html aiW)도 같은 식"""
+    t = 1 - max(0, min(100, s)) / 100
+    return 100 * (1 - t * t)
+
 def mix(d, s):
     """강도 s(0~100)로 섞은 (보정본, 누끼) 파일 경로. 100이면 원래 파일 그대로"""
     s = max(0, min(100, int(s)))
@@ -106,7 +112,7 @@ def mix(d, s):
     o1, o2 = os.path.join(od, f"보정-{s}.png"), os.path.join(od, f"누끼-{s}.png")
     with _lock(d):
         if not (os.path.exists(o1) and os.path.exists(o2)):
-            args = (os.path.join(d, "보정.png"), os.path.join(d, "원본맞춤.jpg"), os.path.join(d, "누끼.png"), r["offset"][0], r["offset"][1], s, o1, o2)
+            args = (os.path.join(d, "보정.png"), os.path.join(d, "원본맞춤.jpg"), os.path.join(d, "누끼.png"), r["offset"][0], r["offset"][1], round(ai_weight(s), 2), o1, o2)
             if MAC: res = _tool("mix", *args)
             else:
                 import pyvision; res = pyvision.strength_mix(*args)

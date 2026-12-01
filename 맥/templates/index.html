@@ -285,6 +285,7 @@ const strDl = (j, kind, s) => {
   const o = j.report?.outputs || {};
   return s >= 100 ? `${file(j, kind === 'cutout' ? (o.cutout || '누끼.png') : (o.retouched || '보정.png'))}?dl=1` : `/api/strength/dl?id=${j.id}&s=${s}&kind=${kind}`;
 };
+const aiW = s => { const t = 1 - s / 100; return 1 - t * t; };   // 막대 값 → 실제 AI 비율 (AI 쪽으로 기운 비율, scripts/strength.py ai_weight 와 같은 식)
 const strTxt = s => s >= 100 ? 'AI 보정 그대로' : s <= 0 ? '원본 그대로' : `AI 보정 ${s}%`;
 const file = (j, f) => `/files/${j.id}/${f.split('/').map(enc).join('/')}`;
 
@@ -388,7 +389,7 @@ function renderResult() {
       <button class="${TAB==='cutout'?'on':''}" data-tab="cutout" ${imgs.cutout?'':'disabled'}>누끼</button>
     </div>
     <div class="view ${TAB==='cutout'?'checker':''} ${stk?'stack':''}">
-      ${stk ? `<div class="sw"><img id="strbot" src="${file(j, under)}" alt="원본에 가까운 사진" style="opacity:${TAB==='cutout'?1-sv/100:1}"><img id="strtop" src="${file(j, src)}" alt="" data-zoom style="opacity:${sv/100}"></div>`
+      ${stk ? `<div class="sw"><img id="strbot" src="${file(j, under)}" alt="원본에 가까운 사진" style="opacity:${TAB==='cutout'?1-aiW(sv):1}"><img id="strtop" src="${file(j, src)}" alt="" data-zoom style="opacity:${aiW(sv)}"></div>`
         : src ? `<img src="${file(j, src)}" alt="" data-zoom>` : `<div class="wait">${j.status==='대기'?'순서를 기다리고 있어요':'보정본을 만드는 중이에요'}</div>`}
     </div>
     ${strOn ? `<div class="str">
@@ -458,8 +459,8 @@ $('#result').addEventListener('input', e => {
   if (e.target.id !== 'strin') return;
   const j = JOBS.find(x => x.id === SEL); if (!j) return;
   const v = +e.target.value; STR[j.id] = v;
-  const top = $('#strtop'); if (top) top.style.opacity = v / 100;
-  const bot = $('#strbot'); if (bot && TAB === 'cutout') bot.style.opacity = 1 - v / 100;   // 투명 누끼 두 장은 서로 더해 섞음 (테두리 두꺼워지지 않게)
+  const top = $('#strtop'); if (top) top.style.opacity = aiW(v);
+  const bot = $('#strbot'); if (bot && TAB === 'cutout') bot.style.opacity = 1 - aiW(v);   // 투명 누끼 두 장은 서로 더해 섞음 (테두리 두꺼워지지 않게)
   $('#strval').innerHTML = `보정 강도 <b class="num">${strTxt(v)}</b>`;
   $('#dlret').href = strDl(j, 'retouched', v);
   if (j.report?.outputs?.cutout) $('#dlcut').href = strDl(j, 'cutout', v);

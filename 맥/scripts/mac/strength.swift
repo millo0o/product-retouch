@@ -1,5 +1,5 @@
 // 보정 강도 막대용 도구 (맥 내장 Core Image·Vision만 씀)
-//  prep: 원본 사진을 AI 보정본 위치에 맞춰 겹친 "원본맞춤"을 만든다: 모양은 보정본(누끼 모양), 안은 원본 색·빛 (원본 배경은 원본 누끼로 빼고 틈은 보정본으로)
+//  prep: 원본 사진을 AI 보정본 위치에 맞춰 겹친 뒤 "원본맞춤"을 만든다: 글씨·윤곽은 보정본 그대로, 구김·빛 반사·색만 원본 쪽 (섞어도 글씨가 겹치지 않음)
 //        1) 원본에서 제품 위치(Vision 전경) → 보정본 제품 위치(누끼 영역)로 크기·자리 맞춤  2) 이미지 맞춤(호모그래피)으로 정밀 보정
 //        끝에 겹침 점수(두 사진 윤곽선이 얼마나 겹치는지, 0~1)를 JSON 한 줄로 출력
 //  mix : 원본맞춤과 보정본을 강도(0~100, 100 = AI 보정 그대로)대로 섞어 보정본·누끼를 저장
@@ -206,7 +206,21 @@ if (try? VNImageRequestHandler(ciImage: lz(R, k)).perform([freq])) != nil, let f
 
 // 7. 모양은 AI 보정본 그대로(누끼 모양), 그 안은 원본 색·빛 (원본 배경은 원본 누끼로 빼고, 원본이 못 덮은 틈은 보정본으로 채움)
 //    → 강도 막대는 "모양"이 아니라 "느낌(색·빛·질감)"만 원본↔AI 로 바꿈. 모양이 다른 두 장을 섞으면 겹쳐 보여서 (2026-12-01)
-let mixed = bestA.composited(over: R).applyingFilter("CIBlendWithAlphaMask", parameters: ["inputBackgroundImage": R, "inputMaskImage": cutPlaced]).cropped(to: full)
+let aligned = bestA.composited(over: R).applyingFilter("CIBlendWithAlphaMask", parameters: ["inputBackgroundImage": R, "inputMaskImage": cutPlaced]).cropped(to: full)
+// 8. 글씨가 겹쳐 보이지 않게 (2026-12-01 망고): 원본을 통째로 쓰지 않고 "보정본 + 원본과의 차이(부드럽게)"로.
+//    차이 D = 원본맞춤 - 보정본 중 글씨·윤곽 둘레(두 사진의 또렷한 경계 근처)는 빼고, 글씨 가까이의 큰 차이(어긋난 글씨)도 뺌.
+//    나머지(구김·빛 반사·색)는 살려서 빈 곳은 주변 값으로 메움: blur(D·w)/blur(w) (가까운 곳부터 넓게). 글씨·윤곽은 늘 AI 것이라 섞어도 한 벌만 보임.
+let sz = Double(max(W, H)) / 1254
+func edgeZone(_ i: CIImage, _ r: Double) -> CIImage {
+    i.applyingFilter("CIEdges", parameters: ["inputIntensity": 4.0]).cropped(to: full)
+        .applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": max(1, r * sz)]).cropped(to: full)
+}
+let dk = CIColorKernel(source: "kernel vec4 f(__sample r, __sample m, __sample er, __sample em, __sample ew){ vec3 d = clamp(m.rgb - r.rgb, -0.4, 0.4); float a = max(max(abs(d.r),abs(d.g)),abs(d.b)); float e = max(max(er.r,max(er.g,er.b)), max(em.r,max(em.g,em.b))); float nearText = smoothstep(0.15, 0.45, max(ew.r,max(ew.g,ew.b))); float w = (1.0 - smoothstep(0.15, 0.45, e)) * (1.0 - nearText*smoothstep(0.12, 0.25, a)); return vec4(d*w*0.5+0.5*w, w); }")!
+// 빈 곳(글씨 둘레)은 가까운 값부터, 모자라면 점점 넓게(3·12·40) 찾아 메움 → 라벨 색이 크게 다를 때 글씨 둘레 테두리가 안 생김
+let ak = CIColorKernel(source: "kernel vec4 f(__sample r, __sample b1, __sample b2, __sample b3){ vec3 d1 = (b1.rgb - 0.5*b1.a)/max(0.5*b1.a, 0.0005); vec3 d2 = (b2.rgb - 0.5*b2.a)/max(0.5*b2.a, 0.0005); vec3 d3 = (b3.rgb - 0.5*b3.a)/max(0.5*b3.a, 0.0005); float c1 = smoothstep(0.05, 0.35, b1.a); float c2 = smoothstep(0.05, 0.35, b2.a); vec3 d = mix(mix(d3*smoothstep(0.0, 0.05, b3.a), d2, c2), d1, c1); return vec4(clamp(r.rgb + d,0.0,1.0),1.0); }")!
+let dw = dk.apply(extent: full, arguments: [R, aligned, edgeZone(R, 3), edgeZone(aligned, 3), edgeZone(R, 12)])!
+func bl(_ sg: Double) -> CIImage { dw.clampedToExtent().applyingGaussianBlur(sigma: sg * sz).cropped(to: full) }
+let mixed = ak.apply(extent: full, arguments: [R, bl(3), bl(12), bl(40)])!
 let q = [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.92]
 try ctx.writeJPEGRepresentation(of: mixed, to: URL(fileURLWithPath: a[7]), colorSpace: cs, options: q)
 let wk = min(1, 1400 / max(W, H))
