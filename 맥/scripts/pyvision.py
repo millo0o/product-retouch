@@ -277,7 +277,7 @@ def _full_alpha(R, cut_path, ox, oy):
     return m, c
 
 def strength_prep(ret, orig, cut_path, ox, oy, out):
-    """원본을 보정본 위치에 맞춰 겹친 '원본맞춤'(제품 부분만 원본, 배경은 보정본)을 out(.jpg)과 out-web.jpg 로. 반환 {ok, score, how}"""
+    """원본을 보정본 위치에 맞춰 겹친 '원본맞춤'(모양은 보정본, 안은 원본 색·빛)을 out(.jpg)과 out-web.jpg 로. 반환 {ok, score, how}"""
     global _rembg
     R = load(ret); O = load(orig); H, W = R.shape[:2]
     m, _ = _full_alpha(R, cut_path, ox, oy)
@@ -296,46 +296,72 @@ def strength_prep(ret, orig, cut_path, ox, oy, out):
     c = lab[lab.shape[0] // 2, lab.shape[1] // 2]
     if c == 0: c = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
     x, y, w, h = st[c, :4] / k0
+    # 원본 자기 테두리로 딴 원본 누끼 (AI 누끼 모양으로 자르면 회색 테두리가 남거나 잘렸음, 2026-12-01)
+    oam = cv2.resize(np.where(lab == c, oa, 0).astype(np.uint8), (O.shape[1], O.shape[0]), interpolation=cv2.INTER_LINEAR)
+    fr = max(2, int(max(O.shape[:2]) * 0.006))   # 가장자리를 살짝 안으로 줄이고 부드럽게: 원본↔보정본 틈이 칼같이 보이지 않게
+    oam = cv2.GaussianBlur(cv2.erode(oam, np.ones((fr, fr), np.uint8)), (0, 0), fr)
+    OA = np.dstack([O, oam])
     # 2. 대충 맞춤: 원본 제품 상자 → 보정본 제품 상자
     A = np.float64([[(Rb[2] - Rb[0]) / w, 0, Rb[0] - x * (Rb[2] - Rb[0]) / w], [0, (Rb[3] - Rb[1]) / h, Rb[1] - y * (Rb[3] - Rb[1]) / h], [0, 0, 1]])
-    best = cv2.warpPerspective(O, A, (W, H), flags=cv2.INTER_LINEAR, borderValue=(255, 255, 255))
-    best = np.where(m[:, :, None] > 0, best, R)
+    def over(rgba, bg):   # 투명 배경 원본 누끼를 bg 위에
+        al = rgba[:, :, 3:4].astype(np.float32) / 255
+        return (rgba[:, :, :3].astype(np.float32) * al + bg.astype(np.float32) * (1 - al)).round().astype(np.uint8)
+    bestA = cv2.warpPerspective(OA, A, (W, H), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
+    best = over(bestA, R)
     score, how = _edge_score(R, best, m), "box"
-    # 3. 정밀 맞춤 (SIFT + 호모그래피, 작게 줄여서)
+    # 3. 정밀 맞춤 (SIFT + 호모그래피, 작게 줄여서). 두 가지를 해 보고 점수 높은 쪽:
+    #    ① 대충 맞춘 원본 ↔ 보정본 (몇 번 되풀이)  ② 원본 사진 통째 ↔ 보정본 (대충 맞춤이 크게 틀렸을 때, 예: 투명 봉지 쥐포)
     k = 1024 / max(H, W); sz = (int(W * k), int(H * k))
     g1 = cv2.cvtColor(cv2.resize(R, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
-    g2 = cv2.cvtColor(cv2.resize(best, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
     ms = cv2.resize(m, sz, interpolation=cv2.INTER_NEAREST)
     sift = cv2.SIFT_create(nfeatures=4000)
-    k1, d1 = sift.detectAndCompute(g2, ms); k2, d2 = sift.detectAndCompute(g1, ms)
-    if d1 is not None and d2 is not None and len(k1) >= 12 and len(k2) >= 12:
+    k2, d2 = sift.detectAndCompute(g1, ms)
+    pc = np.float32([[Rb[0], Rb[1]], [Rb[2], Rb[1]], [Rb[0], Rb[3]], [Rb[2], Rb[3]]]).reshape(-1, 1, 2)
+    def homog(gimg, kk, mask=None):
+        """gimg(kk배 줄인 그림) → 보정본(k배) 호모그래피를 원래 크기 좌표로. 못 찾으면 None"""
+        k1, d1 = sift.detectAndCompute(gimg, mask)
+        if d1 is None or d2 is None or len(k1) < 12 or len(k2) < 12: return None
         good = [p for p, q in (t for t in cv2.BFMatcher(cv2.NORM_L2).knnMatch(d1, d2, k=2) if len(t) == 2) if p.distance < 0.75 * q.distance]
-        if len(good) >= 12:
-            M, inl = cv2.findHomography(np.float32([k1[g.queryIdx].pt for g in good]), np.float32([k2[g.trainIdx].pt for g in good]), cv2.RANSAC, 3.0)
-            if M is not None and inl is not None and inl.sum() >= 10:
-                S = np.diag([k, k, 1.0]); Mf = np.linalg.inv(S) @ M @ S
-                pc = np.float32([[Rb[0], Rb[1]], [Rb[2], Rb[1]], [Rb[0], Rb[3]], [Rb[2], Rb[3]]]).reshape(-1, 1, 2)
-                mv = np.abs(cv2.perspectiveTransform(pc, Mf) - pc).max()
-                if mv < 0.12 * max(Rb[2] - Rb[0], Rb[3] - Rb[1]):
-                    cand = cv2.warpPerspective(O, Mf @ A, (W, H), flags=cv2.INTER_LINEAR, borderValue=(255, 255, 255))
-                    cand = np.where(m[:, :, None] > 0, cand, R)
-                    sc = _edge_score(R, cand, m)
-                    if sc > score: best, score, how = cand, sc, "homography"
+        if len(good) < 12: return None
+        M, inl = cv2.findHomography(np.float32([k1[g.queryIdx].pt for g in good]), np.float32([k2[g.trainIdx].pt for g in good]), cv2.RANSAC, 3.0)
+        if M is None or inl is None or inl.sum() < 12: return None
+        return np.linalg.inv(np.diag([k, k, 1.0])) @ M @ np.diag([kk, kk, 1.0])
+    def try_full(Mfull):
+        nonlocal best, bestA, score, how
+        candA = cv2.warpPerspective(OA, Mfull, (W, H), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
+        cand = over(candA, R); sc = _edge_score(R, cand, m)
+        if sc > score + 0.002: best, bestA, score, how = cand, candA, sc, "homography"; return True
+        return False
+    Acur = A
+    for _ in range(3):   # ①
+        Mf = homog(cv2.cvtColor(cv2.resize(best, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY), k, ms)
+        if Mf is None or np.abs(cv2.perspectiveTransform(pc, Mf) - pc).max() > 0.12 * max(Rb[2] - Rb[0], Rb[3] - Rb[1]): break
+        if not try_full(Mf @ Acur): break
+        Acur = Mf @ Acur
+    ko = 1024 / max(O.shape[:2])   # ②
+    Md = homog(cv2.cvtColor(cv2.resize(O, (int(O.shape[1] * ko), int(O.shape[0] * ko)), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY), ko)
+    if Md is not None:
+        pa = cv2.perspectiveTransform(np.float32([[0, 0], [O.shape[1], 0], [O.shape[1], O.shape[0]], [0, O.shape[0]]]).reshape(-1, 1, 2), Md)
+        if cv2.isContourConvex(pa.astype(np.float32)) and 0.05 < cv2.contourArea(pa) / (W * H) < 50: try_full(Md)
     # 4. 부분별로 조금씩 밀어 맞춤 (광학 흐름 → 부드럽게 → 원본을 픽셀마다 옮김)
     g2 = cv2.cvtColor(cv2.resize(best, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
     flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(g1, g2, None)   # 보정본 픽셀 → 원본맞춤에서 같은 곳
-    r = max(2, sz[0] // 120) * 2 + 1
+    r = max(2, sz[0] // 50) * 2 + 1   # 크게 흐려서 큰 움직임만 (작게 흐리면 글자 하나가 휘어 H가 K처럼 보였음)
     for _ in range(2): flow = cv2.blur(flow, (r, r))
     lim = max(sz) * 0.04; flow = np.clip(flow, -lim, lim)
+    # 테두리(보정본 누끼 가장자리) 근처는 덜 밀기: 원본 병 어깨 등이 울퉁불퉁해지던 것 막기
+    dist = cv2.distanceTransform((ms > 128).astype(np.uint8), cv2.DIST_L2, 5)
+    flow *= np.clip(dist / (max(sz) * 0.02), 0, 1)[:, :, None]
     fu = cv2.resize(flow[:, :, 0], (W, H)) / k; fv = cv2.resize(flow[:, :, 1], (W, H)) / k
     gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
-    cand = cv2.remap(best, gx + fu, gy + fv, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    cand = np.where(m[:, :, None] > 0, cand, R)
+    candA = cv2.remap(bestA, gx + fu, gy + fv, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+    cand = over(candA, R)
     sc = _edge_score(R, cand, m)
-    if sc > score + 0.01: best, score, how = cand, sc, "flow"
-    # 5. 제품 부분(누끼 모양)만 원본, 나머지는 보정본
+    if sc > score + 0.01: bestA, score, how = candA, sc, "flow"
+    # 5. 모양은 AI 보정본 그대로(누끼 모양), 그 안은 원본 색·빛 (원본 배경은 원본 누끼로 빼고, 틈은 보정본으로)
+    #    → 강도 막대는 모양이 아니라 느낌(색·빛·질감)만 바꿈. 모양이 다른 두 장을 섞으면 겹쳐 보여서 (2026-12-01)
     af = (m.astype(np.float32) / 255)[:, :, None]
-    mixed = (best.astype(np.float32) * af + R.astype(np.float32) * (1 - af)).round().clip(0, 255).astype(np.uint8)
+    mixed = (over(bestA, R).astype(np.float32) * af + R.astype(np.float32) * (1 - af)).round().clip(0, 255).astype(np.uint8)
     im = Image.fromarray(mixed); im.save(out, quality=92)
     web = im.copy(); web.thumbnail((1400, 1400), Image.LANCZOS); web.save(os.path.splitext(out)[0] + "-web.jpg", quality=85)
     return {"ok": True, "score": round(score, 3), "how": how}

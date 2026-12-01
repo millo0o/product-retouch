@@ -1,5 +1,5 @@
 # 보정 강도 막대 (2026-12-01 망고 요청: 마우스로 왔다갔다하며 원하는 보정 강도 고르기)
-#   prep(사진 폴더): 원본을 보정본 위치에 맞춰 겹친 "원본맞춤.jpg / 원본맞춤-web.jpg" + 강도.json(겹침 점수) 만들기
+#   prep(사진 폴더): 원본을 보정본 위치에 맞춰 겹친 "원본맞춤.jpg(모양은 보정본, 안은 원본 색·빛) / 원본맞춤-web.jpg" + 강도.json(겹침 점수) 만들기
 #                    → 화면은 원본맞춤-web 위에 보정본-web 을 투명도로 겹쳐 바로바로 보여 줌 (GPT 안 부름)
 #   mix(사진 폴더, 강도): 고른 강도 그대로 보정본·누끼 파일 만들기 (받기 버튼)
 #   맥 = bin/strength (Core Image·Vision), 윈도우 = pyvision.strength_* (OpenCV). 표준 라이브러리만 씀.
@@ -9,6 +9,7 @@ import config
 BIN = os.path.join(config.ROOT, "bin")
 MAC = config.ENGINE == "mac"
 WARN_BELOW = 0.6   # 겹침 점수가 이보다 낮으면 "중간 강도에서 흐릿하게 겹쳐 보일 수 있어요" (쥐포 봉지 0.54, 병 0.63~0.88)
+VER = 3            # 원본맞춤 만드는 방식이 바뀌면 올림 (옛 것은 다시 만듦). 3 = 모양은 보정본, 원본 배경은 원본 누끼로 빼고 틈은 보정본으로
 _locks = {}
 _glock = threading.Lock()
 
@@ -48,7 +49,7 @@ def prep(d):
     """사진 폴더 d (결과물/<번호>) 에 원본맞춤을 만들어 둠. 이미 있으면 그대로. 반환 {ok, score, warn, ...}"""
     with _lock(d):
         old = info(d)
-        if old and (old.get("ok") is False or os.path.exists(os.path.join(d, "원본맞춤-web.jpg"))): return old
+        if old and old.get("v") == VER and (old.get("ok") is False or os.path.exists(os.path.join(d, "원본맞춤-web.jpg"))): return old
         ret, cut = os.path.join(d, "보정.png"), os.path.join(d, "누끼.png")
         origs = [f for f in glob.glob(os.path.join(d, "작업", "원본.*")) if not f.endswith(".txt")]
         if not (os.path.exists(ret) and os.path.exists(cut) and origs): return {"ok": False, "error": "보정본·누끼·원본 중 없는 게 있어요"}
@@ -63,6 +64,8 @@ def prep(d):
                     import pyvision; r = pyvision.strength_prep(ret, origs[0], cut, off[0], off[1], out)
             except Exception as e: r = {"ok": False, "error": f"{type(e).__name__}: {e}"}
             if r.get("ok"): r["warn"] = r.get("score", 0) < WARN_BELOW; r["offset"] = list(off)
+        r["v"] = VER
+        import shutil; shutil.rmtree(os.path.join(d, "강도"), ignore_errors=True)   # 옛 방식으로 섞어 둔 받기 파일
         with open(os.path.join(d, "강도.json"), "w", encoding="utf-8") as f: json.dump(r, f, ensure_ascii=False)
         return r
 

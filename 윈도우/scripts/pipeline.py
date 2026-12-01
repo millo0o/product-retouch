@@ -679,7 +679,7 @@ def fix_and_finish(cur, truth, truth_lines, certain, alltok_n):
     P["outputs"].update({"retouched": "보정.png", "previewRetouched": "보정-web.jpg", "cutout": "누끼.png", "previewCutout": "누끼-web.png"})
     W2, H2 = size(final); P["outputs"]["size"] = [W2, H2]
     # 보정 강도 막대용: 원본을 보정본 자리에 맞춰 겹친 사진 (옛 것은 지우고 새로)
-    for f in ("강도.json", "원본맞춤.jpg", "원본맞춤-web.jpg"):
+    for f in ("강도.json", "원본맞춤.png", "원본맞춤.jpg", "원본맞춤-web.jpg"):
         try: os.remove(os.path.join(OUT, f))
         except OSError: pass
     shutil.rmtree(os.path.join(OUT, "강도"), ignore_errors=True)
