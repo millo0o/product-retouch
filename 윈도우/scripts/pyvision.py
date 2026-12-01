@@ -202,6 +202,16 @@ def _outline_mask(rgb, ai_alpha):
     big = max(cnts, key=cv2.contourArea)
     obj = np.zeros_like(obj); cv2.drawContours(obj, [big], -1, 1, thickness=-1)
     ai = cv2.resize((ai_alpha > 128).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
+    # 배경과 같은 흰색인데 바깥과 이어진 띠는 벗겨 냄: 제품 바깥 옅은 그림자 선에서 채우기가 멈추면
+    # 선과 제품 사이 흰 배경이 흰 테두리로 남았음 (2026-12-01 곱창김). AI 누끼가 제품이라 한 곳은 안 건드림
+    edge = np.concatenate([sm[0], sm[-1], sm[:, 0], sm[:, -1]]).astype(np.float32)
+    diff = np.abs(cv2.GaussianBlur(sm.astype(np.float32), (0, 0), 1.0) - np.median(edge, axis=0)).max(axis=2)
+    peel = obj.astype(bool) & (diff < 10) & ~cv2.dilate(ai, np.ones((3, 3), np.uint8)).astype(bool)
+    thin = obj.astype(bool) & ~cv2.morphologyEx(obj, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)).astype(bool) & ~ai.astype(bool)   # 그림자 선 자체 (가는 고리)
+    n, lab = cv2.connectedComponents((~obj.astype(bool) | peel | thin).astype(np.uint8), connectivity=8)
+    outside = set(np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))) - {0}
+    obj = (obj.astype(bool) & ~((peel | thin) & np.isin(lab, list(outside)))).astype(np.uint8)
+    obj = cv2.morphologyEx(obj, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))   # 벗기고 남은 실 같은 선 정리
     ao, oo = int(ai.sum()), int(obj.sum())
     x, y, bw, bh = cv2.boundingRect(big)
     if ao == 0 or oo < ao * 0.9 or oo > ao * 2.2 or bw > w * 0.98 or bh > h * 0.98: return np.zeros_like(ai_alpha)
