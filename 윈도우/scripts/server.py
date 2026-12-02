@@ -8,6 +8,7 @@
   POST /api/remove?id=    목록에서 빼기 (파일은 휴지통 폴더로 이동, 지우지 않음)
   GET  /files/<id>/<파일>  결과 이미지 (?dl=1 이면 "원본이름_누끼.png" 이름으로 다운로드)
   GET  /api/zip?ids=a,b&kinds=retouched,cutout,white   여러 장 한꺼번에 zip 다운로드
+  POST /api/recut?id=&clear=1|0   누끼만 다시 따기 (투명 재질 / 원래 방식)
   GET  /api/strength?id=   보정 강도 막대 준비 (원본맞춤-web.jpg + 겹침 점수) / /api/strength/dl?id=&s=0~100&kind=retouched|cutout 그 강도로 받기
   GET  /api/account        지금 GPT(ChatGPT) 계정 이메일·요금제 + 계정 바꾸기 진행 상태
   POST /api/account/switch 계정 바꾸기 시작 (codex login → 브라우저에서 새 계정으로 로그인) / cancel 그만두기
@@ -253,6 +254,11 @@ class H(http.server.BaseHTTPRequestHandler):
             try: os.remove(os.path.join(SKILL, "새소식.json"))
             except OSError: pass
             return self.send(200, {"ok": True})
+        if path == "/api/recut":   # 누끼만 다시 따기 (clear=1 투명 재질 / clear=0 원래 방식으로 되돌림), 몇 초
+            j = find(qs.get("id", ""))
+            if not j or j["status"] != "완료": return self.send(404, {"ok": False, "error": "완료된 사진이 아니에요"})
+            import strength
+            return self.send(200, strength.recut(os.path.join(OUT, j["id"]), qs.get("clear") == "1"))
         if path == "/api/remove":
             with lock:
                 j = find(qs.get("id", ""))

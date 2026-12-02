@@ -119,6 +119,36 @@ def mix(d, s):
             if not res.get("ok"): raise RuntimeError(res.get("error") or "섞기 실패")
     return o1, o2
 
+def recut(d, clear):
+    """누끼만 다시 따기 (2026-12-02 망고: 투명 재질이 빠지는 경우). clear=True 면 투명 재질 방식, False 면 원래 방식으로 되돌림.
+    보정본은 그대로. 누끼가 바뀌면 강도 막대 준비물(원본맞춤 등)도 다시 만들어야 해서 지움"""
+    with _lock(d):
+        ret, cutdir = os.path.join(d, "보정.png"), os.path.join(d, "작업", "누끼")
+        if not os.path.exists(ret): return {"ok": False, "error": "보정본이 없어요"}
+        os.makedirs(cutdir, exist_ok=True)
+        for f in ("누끼.png", "누끼-web.png", "report.json"):
+            try: os.remove(os.path.join(cutdir, f))
+            except OSError: pass
+        try:
+            if MAC: subprocess.run([os.path.join(BIN, "retouch"), ret, cutdir, "--no-adjust", "--no-shadow"] + (["--clear"] if clear else []), capture_output=True, timeout=300)
+            else:
+                import pyvision; pyvision.cutout(ret, cutdir, clear=clear)
+        except Exception as e: return {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
+        if not all(os.path.exists(os.path.join(cutdir, f)) for f in ("누끼.png", "누끼-web.png", "report.json")):
+            return {"ok": False, "error": "누끼를 다시 따지 못했어요"}
+        import shutil
+        for f in ("누끼.png", "누끼-web.png"): shutil.copy(os.path.join(cutdir, f), os.path.join(d, f))
+        for f in ("강도.json", "원본맞춤.jpg", "원본맞춤-web.jpg", CUT_WEB):
+            try: os.remove(os.path.join(d, f))
+            except OSError: pass
+        shutil.rmtree(os.path.join(d, "강도"), ignore_errors=True)
+        pp = os.path.join(d, "progress.json")
+        try:
+            P = json.load(open(pp, encoding="utf-8")); P["clearCut"] = bool(clear)
+            with open(pp, "w", encoding="utf-8") as f: json.dump(P, f, ensure_ascii=False, indent=1)
+        except Exception: pass
+        return {"ok": True, "clear": bool(clear)}
+
 if __name__ == "__main__":   # 시험: python3 strength.py <사진 폴더> [강도]
     print(prep(sys.argv[1]))
     if len(sys.argv) > 2: print(mix(sys.argv[1], sys.argv[2]))

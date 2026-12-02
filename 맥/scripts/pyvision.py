@@ -176,8 +176,43 @@ def labelfit(base, patch, x, y, w, h, out, scale=2.0, mode="text"):
     return True
 
 _rembg = None
-def cutout(src, outdir):
-    """보정본 한 장에서 누끼(투명 PNG) — 제품 둘레만 2% 여유 두고 잘라 냄. 누끼.png, 누끼-web.png"""
+def clear_mask(I, A):
+    """투명 재질용 (2026-12-02 망고: 투명 봉지·병이 라벨만 남고 빠짐). 누끼 버튼으로 고를 때만 씀.
+    기본 누끼 A 에 '배경과 다른 곳 + 또렷한 윤곽'을 더하고, 끊긴 윤곽을 이은 뒤 안쪽 구멍을 메움.
+    A 보다 줄어드는 곳은 없음 (원래 잘 따진 곳은 그대로). 맥 retouch.swift --clear 와 같은 방식"""
+    H, W = A.shape; k = max(H, W)
+    b = max(4, int(k * 0.02))
+    border = np.concatenate([I[:b].reshape(-1, 3), I[-b:].reshape(-1, 3), I[:, :b].reshape(-1, 3), I[:, -b:].reshape(-1, 3)])
+    diff = np.abs(I.astype(np.float32) - np.median(border, 0)).max(2)
+    g = cv2.GaussianBlur(cv2.cvtColor(I, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), max(1, k / 1500))
+    grad = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)) / 4
+    cand = ((A > 128) | (diff > 30) | (grad > 2.5)).astype(np.uint8)
+    cand = cv2.morphologyEx(cand, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))   # 점 같은 잡티 빼기
+    r = max(3, int(k / 60)); ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    ff = np.pad(cv2.dilate(cand, ker), 1)   # 끊긴 윤곽 잇기 → 바깥(테두리에서 닿는 곳)만 배경
+    cv2.floodFill(ff, np.zeros((ff.shape[0] + 2, ff.shape[1] + 2), np.uint8), (0, 0), 2)
+    filled = cv2.erode((ff[1:-1, 1:-1] != 2).astype(np.uint8), ker)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(filled)
+    keep = np.zeros_like(filled)
+    if n > 1:
+        big = st[1:, cv2.CC_STAT_AREA].max(); seed = A > 128
+        for i in range(1, n):   # 작은 조각은 버리고, 기본 누끼와 닿거나 가장 큰 덩어리만
+            if st[i, cv2.CC_STAT_AREA] < H * W * 0.002: continue
+            if st[i, cv2.CC_STAT_AREA] == big or (seed & (lab == i)).any(): keep[lab == i] = 1
+    # 새로 더하는 곳 중 얇은 띠(제품 밑 바닥 그림자 = 흰·회색 테두리)는 버리고 넓은 덩어리(빠진 투명 부분)만
+    seed = (A > 128).astype(np.uint8)
+    add = cv2.morphologyEx(keep & (1 - seed), cv2.MORPH_OPEN, ker)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(add)   # 남은 것 중 작은 조각(그림자 끝)도 버림
+    for i in range(1, n):
+        if st[i, cv2.CC_STAT_AREA] < H * W * 0.005: add[lab == i] = 0
+    keep = add | seed
+    e = max(1, int(k / 1400))   # 기본 누끼처럼 살짝 안쪽 + 아주 살짝 부드럽게 (흰 테두리 안 생기게)
+    keep = cv2.erode(keep, np.ones((2 * e + 1, 2 * e + 1), np.uint8))
+    soft = cv2.GaussianBlur(keep.astype(np.float32), (0, 0), max(0.6, e * 0.4))
+    return np.maximum(A, (soft * 255).astype(np.uint8))
+
+def cutout(src, outdir, clear=False):
+    """보정본 한 장에서 누끼(투명 PNG) — 제품 둘레만 2% 여유 두고 잘라 냄. 누끼.png, 누끼-web.png. clear=투명 재질"""
     global _rembg
     from rembg import remove, new_session
     with _lock:
@@ -188,6 +223,7 @@ def cutout(src, outdir):
     a = np.array(rgba)
     a[:, :, :3] = np.array(im)   # 색은 보정본 그대로 (rembg는 투명한 곳 색을 지워 둠)
     alpha = a[:, :, 3]
+    if clear: alpha = a[:, :, 3] = clear_mask(np.array(im), alpha)
     # 흰 라벨·반사처럼 배경과 비슷한 안쪽이 반투명으로 뚫리는 것 막기: 제품 바깥 윤곽 안쪽은 꽉 채움 (테두리 부드러움만 남김)
     solid0 = (alpha > 128).astype(np.uint8)
     cnts, _ = cv2.findContours(solid0, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)

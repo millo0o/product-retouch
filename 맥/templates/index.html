@@ -149,6 +149,8 @@ button,input{font:inherit;color:inherit}
 .str .val b{color:var(--accent);font-weight:600}
 .str .note{grid-column:1/-1;text-align:center;font-size:12px;color:var(--sub)}
 .str .note.warn{color:#9A5B13}
+.recut{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:14px;color:var(--sub)}
+.recut .tbtn{margin:0}
 .view .wait{font-size:14px;color:var(--sub);padding:24px;text-align:center}
 .cmpbtn{display:block;margin:8px auto 0}
 .cmp{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:8px}
@@ -273,7 +275,8 @@ const checked = new Set();
 const enc = s => encodeURIComponent(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const pillCls = {'대기':'p-wait','보정 중':'p-run','완료':'p-done','실패':'p-fail'};
-const STR = {}, STRINFO = {}; let DRAG = false;   // 사진별 보정 강도(0~100, 100 = AI 그대로) · 준비 정보 · 막대 끄는 중
+const STR = {}, STRINFO = {}; let DRAG = false;
+const RECUT = {}, CUTV = {};   // 누끼 다시 따는 중인 사진 · 다시 딴 횟수(그림 새로 불러오기용)   // 사진별 보정 강도(0~100, 100 = AI 그대로) · 준비 정보 · 막대 끄는 중
 async function strPrep(j) {
   if (STRINFO[j.id]) return;
   STRINFO[j.id] = {loading: true};
@@ -283,11 +286,12 @@ async function strPrep(j) {
 }
 const strDl = (j, kind, s) => {
   const o = j.report?.outputs || {};
-  return s >= 100 ? `${file(j, kind === 'cutout' ? (o.cutout || '누끼.png') : (o.retouched || '보정.png'))}?dl=1` : `/api/strength/dl?id=${j.id}&s=${s}&kind=${kind}`;
+  if (s >= 100) { const u = file(j, kind === 'cutout' ? (o.cutout || '누끼.png') : (o.retouched || '보정.png')); return u + (u.includes('?') ? '&' : '?') + 'dl=1'; }
+  return `/api/strength/dl?id=${j.id}&s=${s}&kind=${kind}`;
 };
 const aiW = s => { const t = 1 - s / 100; return 1 - t * t; };   // 막대 값 → 실제 AI 비율 (AI 쪽으로 기운 비율, scripts/strength.py ai_weight 와 같은 식)
 const strTxt = s => s >= 100 ? 'AI 보정 그대로' : s <= 0 ? '원본 그대로' : `AI 보정 ${s}%`;
-const file = (j, f) => `/files/${j.id}/${f.split('/').map(enc).join('/')}`;
+const file = (j, f) => `/files/${j.id}/${f.split('/').map(enc).join('/')}` + (CUTV[j.id] && /누끼|원본맞춤/.test(f) ? `?v=${CUTV[j.id]}` : '');
 
 // ---- 올리기 ----
 const drop = $('#drop'), input = $('#file');
@@ -402,6 +406,11 @@ function renderResult() {
         : si.warn ? `<div class="note warn">AI가 모양을 많이 바꾼 사진이라 중간 강도에서는 두 장이 겹쳐 흐릿해 보일 수 있어요.</div>`
         : `<div class="note">받기 버튼을 누르면 보정본·누끼 모두 이 강도로 받아져요.</div>`}
     </div>` : ''}
+    ${done && TAB==='cutout' && imgs.cutout ? `<div class="recut">
+      ${RECUT[j.id] ? `<button class="tbtn" disabled>누끼 다시 따는 중… (몇 초)</button>`
+        : rp.clearCut ? `<span>투명 재질 방식으로 딴 누끼예요.</span><button class="tbtn" id="recut0">원래 방식으로 되돌리기</button>`
+        : `<span>투명한 봉지·병이 빠졌나요?</span><button class="tbtn" id="recut1">투명 재질로 누끼 다시 따기</button>`}
+    </div>` : ''}
     ${TAB==='retouched' && !imgs.retouched && last ? `<div class="meta" style="text-align:center">지금 단계 그림: ${esc(last.label)} (아직 끝나지 않았어요)</div>` : ''}
     ${imgs.original && showRet ? `<button class="tbtn cmpbtn" id="cmpbtn">${CMP ? '비교 닫기' : '원본·보정본 비교 보기'}</button>` : ''}
     ${CMP && imgs.original && showRet ? `<div class="cmp"><figure><figcaption>원본</figcaption><img src="${file(j, imgs.original)}" alt="원본" data-zoom></figure><figure><figcaption>보정본</figcaption><img src="${file(j, showRet)}" alt="보정본" data-zoom></figure></div>` : ''}
@@ -451,6 +460,16 @@ $('#result').addEventListener('click', e => {
   if (e.target.id === 'cmpbtn') { CMP = !CMP; renderResult(); return; }
   if (e.target.id === 'tbtn') { OPEN_TEXT = !OPEN_TEXT; renderResult(); return; }
   if (e.target.id === 'deepbtn') { e.target.disabled = true; e.target.textContent = '꼼꼼 보정 중'; fetch('/api/retry?mode=deep&id=' + SEL, {method: 'POST'}).then(refresh); return; }
+  if (e.target.id === 'recut1' || e.target.id === 'recut0') {
+    const id = SEL, clear = e.target.id === 'recut1' ? 1 : 0;
+    RECUT[id] = true; renderResult();
+    fetch(`/api/recut?id=${id}&clear=${clear}`, {method: 'POST'}).then(r => r.json()).catch(() => ({ok: false, error: '연결 실패'})).then(async r => {
+      delete RECUT[id]; delete STRINFO[id]; CUTV[id] = Date.now();
+      if (!r.ok) alert('누끼를 다시 따지 못했어요: ' + (r.error || ''));
+      await refresh(); renderResult();
+    });
+    return;
+  }
   if (e.target.id === 'retryfix') { fetch('/api/retry?mode=fix&id=' + SEL, {method: 'POST'}).then(refresh); return; }
   if (e.target.id === 'retry') { fetch('/api/retry?id=' + SEL, {method: 'POST'}).then(refresh); return; }
   if (e.target.dataset.zoom !== undefined) { const z = $('#zoom'); z.querySelector('img').src = e.target.src; z.classList.toggle('sheet', !!e.target.closest('.sheets')); z.classList.add('on'); z.scrollTop = 0; }

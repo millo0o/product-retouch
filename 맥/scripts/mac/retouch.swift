@@ -2,7 +2,7 @@
 //  - 글씨를 다시 그리지 않는다: 밝기·색·대비·선명도 같은 "사진 전체에 똑같이 거는" 보정만 한다.
 //  - 원본 조각을 덧붙이지 않는다: 누끼·흰 배경본은 전부 보정본 한 장에서 잘라 만든다.
 //  - 글씨 확인: 원본·보정본·흰 배경본에서 글자를 읽어(OCR) 똑같이 읽히는지 비교해 보고서에 남긴다.
-// 사용법: retouch <입력 사진> <결과 폴더> [--no-shadow] [--center] [--no-adjust]
+// 사용법: retouch <입력 사진> <결과 폴더> [--no-shadow] [--center] [--no-adjust] [--clear]
 //   결과: 보정.jpg, 누끼.png, 흰배경.jpg, 미리보기(-web.jpg), report.json
 import Foundation
 import Vision
@@ -19,6 +19,7 @@ let outDir = URL(fileURLWithPath: args[2], isDirectory: true)
 let useShadow = !args.contains("--no-shadow")
 let centerOnly = args.contains("--center")
 let noAdjust = args.contains("--no-adjust")   // 이미 보정된 사진(AI 보정본)에서 누끼만 딸 때
+let clearMode = args.contains("--clear")      // 투명 재질 (누끼 칸 버튼으로 고를 때만): 빠진 투명 부분을 더함
 try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
 let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -41,24 +42,27 @@ let full = CGRect(x: 0, y: 0, width: W, height: H)
 report["size"] = [W, H]
 
 // ---------- 2. 제품 영역 찾기 (Vision 전경 분리) ----------
-let vreq = VNGenerateForegroundInstanceMaskRequest()
-let vh = VNImageRequestHandler(ciImage: src)
-do { try vh.perform([vreq]) } catch { fail("제품 영역을 찾지 못했어요: \(error.localizedDescription)") }
-guard let obs = vreq.results?.first, !obs.allInstances.isEmpty else { fail("사진에서 제품을 찾지 못했어요") }
-var pick = obs.allInstances
-if centerOnly {
-    let inst = obs.instanceMask
-    CVPixelBufferLockBaseAddress(inst, .readOnly)
-    let mw = CVPixelBufferGetWidth(inst), mh = CVPixelBufferGetHeight(inst), rb = CVPixelBufferGetBytesPerRow(inst)
-    let p = CVPixelBufferGetBaseAddress(inst)!.assumingMemoryBound(to: UInt8.self)
-    let l = Int(p[(mh / 2) * rb + mw / 2])
-    CVPixelBufferUnlockBaseAddress(inst, .readOnly)
-    if l != 0 { pick = IndexSet(integer: l) }
+func visionMask() -> CIImage? {
+    let vreq = VNGenerateForegroundInstanceMaskRequest()
+    let vh = VNImageRequestHandler(ciImage: src)
+    do { try vh.perform([vreq]) } catch { if clearMode { return nil }; fail("제품 영역을 찾지 못했어요: \(error.localizedDescription)") }
+    guard let obs = vreq.results?.first, !obs.allInstances.isEmpty else { if clearMode { return nil }; fail("사진에서 제품을 찾지 못했어요") }
+    var pick = obs.allInstances
+    if centerOnly {
+        let inst = obs.instanceMask
+        CVPixelBufferLockBaseAddress(inst, .readOnly)
+        let mw = CVPixelBufferGetWidth(inst), mh = CVPixelBufferGetHeight(inst), rb = CVPixelBufferGetBytesPerRow(inst)
+        let p = CVPixelBufferGetBaseAddress(inst)!.assumingMemoryBound(to: UInt8.self)
+        let l = Int(p[(mh / 2) * rb + mw / 2])
+        CVPixelBufferUnlockBaseAddress(inst, .readOnly)
+        if l != 0 { pick = IndexSet(integer: l) }
+    }
+    report["objects"] = pick.count
+    guard let maskBuf = try? obs.generateScaledMaskForImage(forInstances: pick, from: vh) else { fail("누끼 마스크를 만들지 못했어요") }
+    let m = CIImage(cvPixelBuffer: maskBuf)
+    return m.transformed(by: CGAffineTransform(scaleX: CGFloat(W) / m.extent.width, y: CGFloat(H) / m.extent.height))
 }
-report["objects"] = pick.count
-guard let maskBuf = try? obs.generateScaledMaskForImage(forInstances: pick, from: vh) else { fail("누끼 마스크를 만들지 못했어요") }
-var mask = CIImage(cvPixelBuffer: maskBuf)
-mask = mask.transformed(by: CGAffineTransform(scaleX: CGFloat(W) / mask.extent.width, y: CGFloat(H) / mask.extent.height))
+var mask = visionMask() ?? CIImage(color: .black).cropped(to: full)
 // 마스크가 제품보다 살짝 넓게 잡혀 테두리에 배경이 비치므로(밝은 띠 = 합성티) 조금 안쪽으로 줄인 뒤 아주 살짝 부드럽게
 let erode = max(1.0, Double(max(W, H)) / 1400)
 mask = mask.clampedToExtent().applyingFilter("CIMorphologyMinimum", parameters: ["inputRadius": erode])
@@ -68,6 +72,97 @@ mask = mask.applyingFilter("CIColorMatrix", parameters: [
     "inputRVector": CIVector(x: 1/0.84, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 1/0.84, y: 0, z: 0, w: 0),
     "inputBVector": CIVector(x: 1/0.84, y: 0, z: 0, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
     "inputBiasVector": CIVector(x: -0.08/0.84, y: -0.08/0.84, z: -0.08/0.84, w: 0)]).applyingFilter("CIColorClamp").cropped(to: full)
+
+// ---------- 2-1. 투명 재질 (--clear, 2026-12-02 망고: 투명 봉지·병이 라벨만 남고 빠짐) ----------
+// 기본 누끼에 "배경과 다른 곳 + 또렷한 윤곽"을 더하고, 끊긴 윤곽을 이어 안쪽 구멍을 메움. 기본 누끼보다 줄어드는 곳은 없음.
+// 윈도우 pyvision.clear_mask 와 같은 방식 (여기선 긴 변 1600으로 줄여 계산한 뒤 키움)
+func bitsImage(_ b: [UInt8], _ w: Int, _ h: Int) -> CIImage {
+    var px = [UInt8](repeating: 255, count: w * h * 4)
+    for i in 0..<(w * h) { let v: UInt8 = b[i] != 0 ? 255 : 0; px[i * 4] = v; px[i * 4 + 1] = v; px[i * 4 + 2] = v }
+    return CIImage(bitmapData: Data(px), bytesPerRow: w * 4, size: CGSize(width: w, height: h), format: .RGBA8, colorSpace: sRGB)
+}
+func morph(_ b: [UInt8], _ w: Int, _ h: Int, _ name: String, _ r: Double) -> [UInt8] {
+    let im = bitsImage(b, w, h).clampedToExtent().applyingFilter(name, parameters: ["inputRadius": r]).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+    var o = [UInt8](repeating: 0, count: w * h * 4)
+    ctx.render(im, toBitmap: &o, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8, colorSpace: sRGB)
+    return (0..<(w * h)).map { o[$0 * 4] > 127 ? 1 : 0 }
+}
+if clearMode {
+    let ks = min(1.0, 1600.0 / Double(max(W, H)))
+    let w = max(1, Int(Double(W) * ks)), h = max(1, Int(Double(H) * ks)), n = w * h
+    func rend(_ img: CIImage) -> [UInt8] {
+        var buf = [UInt8](repeating: 0, count: n * 4)
+        ctx.render(img.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / img.extent.width, y: CGFloat(h) / img.extent.height)),
+                   toBitmap: &buf, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8, colorSpace: sRGB)
+        return buf
+    }
+    let I = rend(src), Mk = rend(mask)
+    let k = Double(max(w, h)), b = max(4, Int(k * 0.02))
+    var bc: [[Int]] = [[], [], []]
+    for y in 0..<h { for x in 0..<w where x < b || x >= w - b || y < b || y >= h - b { for c in 0..<3 { bc[c].append(Int(I[(y * w + x) * 4 + c])) } } }
+    let bg = bc.map { a -> Double in let s = a.sorted(); return s.isEmpty ? 255 : Double(s[s.count / 2]) }
+    let G = rend(src.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: ["inputRadius": max(1.0, k / 1500) / ks]).cropped(to: full))
+    var gray = [Double](repeating: 0, count: n)
+    for i in 0..<n { gray[i] = 0.299 * Double(G[i * 4]) + 0.587 * Double(G[i * 4 + 1]) + 0.114 * Double(G[i * 4 + 2]) }
+    var cand = [UInt8](repeating: 0, count: n)
+    for y in 0..<h { for x in 0..<w {
+        let i = y * w + x
+        var d = 0.0
+        for c in 0..<3 { d = max(d, abs(Double(I[i * 4 + c]) - bg[c])) }
+        var gr = 0.0
+        if x > 0 && x < w - 1 && y > 0 && y < h - 1 {
+            func p(_ dx: Int, _ dy: Int) -> Double { gray[(y + dy) * w + x + dx] }
+            let gx = (p(1, -1) + 2 * p(1, 0) + p(1, 1)) - (p(-1, -1) + 2 * p(-1, 0) + p(-1, 1))
+            let gy = (p(-1, 1) + 2 * p(0, 1) + p(1, 1)) - (p(-1, -1) + 2 * p(0, -1) + p(1, -1))
+            gr = (gx * gx + gy * gy).squareRoot() / 4
+        }
+        if Mk[i * 4] > 128 || d > 30 || gr > 2.5 { cand[i] = 1 }
+    } }
+    cand = morph(morph(cand, w, h, "CIMorphologyMinimum", 1), w, h, "CIMorphologyMaximum", 1)   // 점 같은 잡티 빼기
+    let r = max(3.0, (k / 60).rounded(.down))
+    let dil = morph(cand, w, h, "CIMorphologyMaximum", r)   // 끊긴 윤곽 잇기
+    var outside = [UInt8](repeating: 0, count: n), stack = [Int]()   // 테두리에서 닿는 곳만 배경
+    for x in 0..<w { stack.append(x); stack.append((h - 1) * w + x) }
+    for y in 0..<h { stack.append(y * w); stack.append(y * w + w - 1) }
+    while let i = stack.popLast() {
+        if outside[i] != 0 || dil[i] != 0 { continue }
+        outside[i] = 1; let x = i % w, y = i / w
+        if x > 0 { stack.append(i - 1) }; if x < w - 1 { stack.append(i + 1) }
+        if y > 0 { stack.append(i - w) }; if y < h - 1 { stack.append(i + w) }
+    }
+    let filled = morph(outside.map { $0 == 0 ? 1 : 0 }, w, h, "CIMorphologyMinimum", r)
+    var lab = [Int](repeating: 0, count: n), comps: [(area: Int, seed: Bool)] = [(0, false)]   // 작은 조각은 버리고, 기본 누끼와 닿거나 가장 큰 덩어리만
+    for s0 in 0..<n where filled[s0] != 0 && lab[s0] == 0 {
+        let id = comps.count; var area = 0, seed = false; stack = [s0]; lab[s0] = id
+        while let i = stack.popLast() {
+            area += 1; if Mk[i * 4] > 128 { seed = true }
+            let x = i % w, y = i / w
+            for j in [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1] where j >= 0 && filled[j] != 0 && lab[j] == 0 { lab[j] = id; stack.append(j) }
+        }
+        comps.append((area, seed))
+    }
+    let big = comps.map { $0.area }.max() ?? 0
+    let keep0: [UInt8] = (0..<n).map { i in
+        let c = comps[lab[i]]; return lab[i] != 0 && c.area >= Int(Double(n) * 0.002) && (c.seed || c.area == big) && Mk[i * 4] <= 128 ? 1 : 0 }
+    // 새로 더하는 곳 중 얇은 띠(제품 밑 바닥 그림자 = 흰·회색 테두리)는 버리고 넓은 덩어리(빠진 투명 부분)만
+    let addOpen = morph(morph(keep0, w, h, "CIMorphologyMinimum", r), w, h, "CIMorphologyMaximum", r)
+    let addB: [UInt8] = (0..<n).map { addOpen[$0] != 0 && keep0[$0] != 0 ? 1 : 0 }
+    var alab = [Int](repeating: 0, count: n), aarea = [0]   // 남은 것 중 작은 조각(그림자 끝)도 버림
+    for s0 in 0..<n where addB[s0] != 0 && alab[s0] == 0 {
+        let id = aarea.count; var area = 0; stack = [s0]; alab[s0] = id
+        while let i = stack.popLast() {
+            area += 1; let x = i % w, y = i / w
+            for j in [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1] where j >= 0 && addB[j] != 0 && alab[j] == 0 { alab[j] = id; stack.append(j) }
+        }
+        aarea.append(area)
+    }
+    let keep: [UInt8] = (0..<n).map { (alab[$0] != 0 && aarea[alab[$0]] >= Int(Double(n) * 0.005)) || Mk[$0 * 4] > 128 ? 1 : 0 }
+    var add = bitsImage(keep, w, h).transformed(by: CGAffineTransform(scaleX: CGFloat(W) / CGFloat(w), y: CGFloat(H) / CGFloat(h)))
+    add = add.clampedToExtent().applyingFilter("CIMorphologyMinimum", parameters: ["inputRadius": erode])   // 기본 누끼처럼 살짝 안쪽 + 살짝 부드럽게 (흰 테두리 안 생기게)
+        .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": max(0.6, erode * 0.4, 0.5 / ks)]).cropped(to: full)
+    mask = add.applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": mask]).cropped(to: full)
+    report["clear"] = true
+}
 
 // ---------- 3. 분석 (작게 줄여 통계) ----------
 func render8(_ img: CIImage, _ w: Int, _ h: Int) -> [UInt8] {
