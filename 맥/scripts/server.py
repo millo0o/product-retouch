@@ -8,6 +8,7 @@
   POST /api/remove?id=    목록에서 빼기 (파일은 휴지통 폴더로 이동, 지우지 않음)
   GET  /files/<id>/<파일>  결과 이미지 (?dl=1 이면 "원본이름_누끼.png" 이름으로 다운로드)
   GET  /api/zip?ids=a,b&kinds=retouched,cutout,white   여러 장 한꺼번에 zip 다운로드
+  POST /api/remove?id= | ids=a,b | all=1   목록에서 빼기 (하나·선택·전체, 파일은 _휴지통)
   POST /api/recut?id=&clear=1|0   누끼만 다시 따기 (투명 재질 / 원래 방식)
   GET  /api/strength?id=   보정 강도 막대 준비 (원본맞춤-web.jpg + 겹침 점수) / /api/strength/dl?id=&s=0~100&kind=retouched|cutout 그 강도로 받기
   GET  /api/account        지금 GPT(ChatGPT) 계정 이메일·요금제 + 계정 바꾸기 진행 상태
@@ -259,14 +260,20 @@ class H(http.server.BaseHTTPRequestHandler):
             if not j or j["status"] != "완료": return self.send(404, {"ok": False, "error": "완료된 사진이 아니에요"})
             import strength
             return self.send(200, strength.recut(os.path.join(OUT, j["id"]), qs.get("clear") == "1"))
-        if path == "/api/remove":
+        if path == "/api/remove":   # id=하나 / ids=a,b,c (선택 삭제) / all=1 (전체 삭제). 파일은 _휴지통으로. 보정 중인 사진은 여러 장 지울 때 건너뜀
+            many = "ids" in qs or qs.get("all") == "1"
             with lock:
-                j = find(qs.get("id", ""))
-                if not j: return self.send(404, {"error": "없음"})
-                jobs.remove(j); save()
-            for src in (os.path.join(ORIG, j["file"]), os.path.join(OUT, j["id"])):
-                if os.path.exists(src): shutil.move(src, os.path.join(TRASH, os.path.basename(src)))
-            return self.send(200, {"ok": True})
+                if qs.get("all") == "1": pick = list(jobs)
+                else: pick = [j for j in (find(i) for i in (qs.get("ids") or qs.get("id", "")).split(",") if i) if j]
+                if not pick: return self.send(404, {"error": "없음"})
+                busy = [j for j in pick if many and j["status"] == "보정 중"]
+                gone = [j for j in pick if j not in busy]
+                for j in gone: jobs.remove(j)
+                save()
+            for j in gone:
+                for src in (os.path.join(ORIG, j["file"]), os.path.join(OUT, j["id"])):
+                    if os.path.exists(src): shutil.move(src, os.path.join(TRASH, os.path.basename(src)))
+            return self.send(200, {"ok": True, "removed": [j["id"] for j in gone], "skipped": len(busy)})
         return self.send(404, {"error": "없음"})
 
 if __name__ == "__main__":

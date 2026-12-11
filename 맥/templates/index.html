@@ -101,6 +101,13 @@ button,input{font:inherit;color:inherit}
 .listhead{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:12px}
 .listhead h2{margin:0;font-size:24px;font-weight:600}
 .counts{font-size:14px;color:var(--sub)}
+.bulk{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:10px 0 4px;padding:0 12px}
+.ckall{display:inline-flex;align-items:center;gap:8px;font-size:14px;cursor:pointer;min-height:36px}
+.ckall input{width:20px;height:20px;accent-color:var(--accent);margin:0;cursor:pointer}
+.bulkbtns{display:inline-flex;gap:8px}
+.btn.sm{min-height:36px;padding:0 12px;font-size:14px}
+.btn.sm:disabled{opacity:.45;cursor:default}
+#rmsel:not(:disabled),#rmall:hover{color:#B3261E;border-color:#E8B4B0}
 .list{display:flex;flex-direction:column}
 .row{min-height:96px;display:grid;grid-template-columns:20px 64px minmax(0,1fr);gap:4px 12px;align-items:start;padding:12px;border-radius:12px;border-bottom:1px solid var(--row);cursor:pointer}
 .row input,.row .thumb{align-self:center}
@@ -250,6 +257,13 @@ button,input{font:inherit;color:inherit}
       <div class="card listcard">
         <div class="listhead"><h2 id="cnt">사진</h2></div>
         <div class="counts num" id="counts"></div>
+        <div class="bulk">
+          <label class="ckall"><input type="checkbox" id="ckall"> 전체 선택</label>
+          <span class="bulkbtns">
+            <button class="btn sm" id="rmsel" disabled>선택 삭제</button>
+            <button class="btn sm" id="rmall">전체 삭제</button>
+          </span>
+        </div>
         <div class="list" id="list"></div>
       </div>
       <div class="card zipcard" style="margin-top:24px">
@@ -333,7 +347,7 @@ function renderList() {
   $('#counts').textContent = `완료 ${n('완료')} · 보정 중 ${n('보정 중')} · 대기 ${n('대기')} · 실패 ${n('실패')}`;
   $('#list').innerHTML = JOBS.map(j => `
     <div class="row ${j.id === SEL ? 'sel' : ''}" data-id="${j.id}">
-      <input type="checkbox" data-ck="${j.id}" ${checked.has(j.id) ? 'checked' : ''} aria-label="ZIP에 넣기">
+      <input type="checkbox" data-ck="${j.id}" ${checked.has(j.id) ? 'checked' : ''} aria-label="선택">
       <img class="thumb" src="${j.report?.outputs?.original ? file(j, j.report.outputs.original) : ''}" alt="" onerror="this.style.visibility='hidden'">
       <div style="min-width:0">
         <div class="rname">${esc(j.name)}</div>
@@ -341,10 +355,33 @@ function renderList() {
       </div>
       <span></span><span></span><button class="tbtn rm" data-rm="${j.id}">목록에서 빼기</button>
     </div>`).join('');
+  renderBulk();
 }
+function renderBulk() {
+  for (const id of [...checked]) if (!JOBS.some(j => j.id === id)) checked.delete(id);   // 지워진 사진은 선택에서도 뺌
+  const n = checked.size, all = $('#ckall');
+  all.checked = JOBS.length > 0 && n === JOBS.length; all.indeterminate = n > 0 && n < JOBS.length;
+  $('#rmsel').disabled = n === 0; $('#rmsel').textContent = n ? `선택 삭제 (${n}장)` : '선택 삭제';
+  $('#rmall').disabled = JOBS.length === 0;
+}
+async function removeMany(q, n) {
+  const busy = JOBS.filter(j => j.status === '보정 중' && (q === 'all=1' || checked.has(j.id))).length;
+  if (!confirm(`${n}장을 목록에서 지울까요?\n(파일은 작업 폴더의 _휴지통으로 옮겨져요${busy ? `. 지금 보정 중인 ${busy}장은 빼고 지워요` : ''})`)) return;
+  try {
+    const r = await (await fetch('/api/remove?' + q, {method: 'POST'})).json();
+    (r.removed || []).forEach(id => checked.delete(id));
+  } catch (e) { alert('지우지 못했어요: 서버 연결을 확인해 주세요'); }
+  refresh();
+}
+$('#ckall').addEventListener('change', e => {
+  if (e.target.checked) JOBS.forEach(j => checked.add(j.id)); else checked.clear();
+  renderList(); renderZip();
+});
+$('#rmsel').addEventListener('click', () => { if (checked.size) removeMany('ids=' + [...checked].join(','), checked.size); });
+$('#rmall').addEventListener('click', () => { if (JOBS.length) removeMany('all=1', JOBS.length); });
 $('#list').addEventListener('click', e => {
   const ck = e.target.dataset.ck, rm = e.target.dataset.rm;
-  if (ck) { e.target.checked ? checked.add(ck) : checked.delete(ck); renderZip(); return; }
+  if (ck) { e.target.checked ? checked.add(ck) : checked.delete(ck); renderZip(); renderBulk(); return; }
   if (rm) { if (confirm('이 사진을 목록에서 뺄까요? (파일은 작업 폴더의 _휴지통으로 옮겨져요)')) fetch('/api/remove?id=' + rm, {method: 'POST'}).then(refresh); return; }
   const row = e.target.closest('.row'); if (row) { SEL = row.dataset.id; CMP = false; OPEN_TEXT = false; render(); }
 });
